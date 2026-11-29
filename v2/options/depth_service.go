@@ -46,7 +46,7 @@ func (s *DepthService) Do(ctx context.Context, opts ...RequestOption) (res *Dept
 	}
 	res = new(DepthResponse)
 	res.TradeTime = j.Get("T").MustInt64()
-	res.UpdateID = j.Get("u").MustInt64()
+	res.UpdateID = j.Get("lastUpdateId").MustInt64()
 	bidsLen := len(j.Get("bids").MustArray())
 	res.Bids = make([]Bid, bidsLen)
 	for i := 0; i < bidsLen; i++ {
@@ -71,7 +71,7 @@ func (s *DepthService) Do(ctx context.Context, opts ...RequestOption) (res *Dept
 // DepthResponse define depth info with bids and asks
 type DepthResponse struct {
 	TradeTime int64 `json:"T"`
-	UpdateID  int64 `json:"u"`
+	UpdateID  int64 `json:"lastUpdateId"`
 	Bids      []Bid `json:"bids"`
 	Asks      []Ask `json:"asks"`
 }

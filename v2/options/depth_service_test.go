@@ -16,8 +16,6 @@ func TestDepthService(t *testing.T) {
 
 func (s *depthServiceTestSuite) TestDepth() {
 	data := []byte(`{
-		"T": 1589436922972,
-        "u": 1027024,
         "bids": [
             [
                 "4.00000000",
@@ -29,7 +27,9 @@ func (s *depthServiceTestSuite) TestDepth() {
                 "4.00000200",
                 "12.00000000"
             ]
-        ]
+        ],
+        "T": 1589436922972,
+        "lastUpdateId": 1027024
     }`)
 	s.mockDo(data, nil)
 	defer s.assertDo()
