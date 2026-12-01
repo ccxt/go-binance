@@ -1204,8 +1204,15 @@ func (s *orderServiceTestSuite) TestBill() {
 		}]`)
 	s.mockDo(data, nil)
 	defer s.assertDo()
+	s.assertReq(func(r *request) {
+		e := newSignedRequest().setParams(params{
+			"currency": "USDT",
+			"recordId": uint64(1125899906873951553),
+		})
+		s.assertRequestEqual(e, r)
+	})
 
-	bills, err := s.client.NewBillService().Do(newContext())
+	bills, err := s.client.NewBillService().Currency("USDT").RecordId(1125899906873951553).Do(newContext())
 	r := s.r()
 	r.NoError(err)
 	r.Len(bills, 2)

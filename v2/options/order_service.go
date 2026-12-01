@@ -982,6 +982,9 @@ func (s *BillService) Do(ctx context.Context, opts ...RequestOption) (res []*Bil
 	m := params{
 		"currency": s.currency,
 	}
+	if s.recordId != nil {
+		m["recordId"] = *s.recordId
+	}
 	if s.startTime != nil {
 		m["startTime"] = *s.startTime
 	}
