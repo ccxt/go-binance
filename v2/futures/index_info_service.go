@@ -33,7 +33,7 @@ func (s *IndexInfoService) Symbol(symbol string) *IndexInfoService {
 func (s *IndexInfoService) Do(ctx context.Context, opts ...RequestOption) (res []*IndexInfo, err error) {
 	r := &request{
 		method:   http.MethodGet,
-		endpoint: "/futures/v1/indexInfo",
+		endpoint: "/fapi/v1/indexInfo",
 	}
 	if s.symbol != nil {
 		r.setParam("symbol", *s.symbol)
