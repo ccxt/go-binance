@@ -114,6 +114,42 @@ func (s *klineServiceTestSuite) TestKlines() {
 	s.assertKlineEqual(kline1, klines[0])
 	s.assertKlineEqual(kline2, klines[1])
 }
+func (s *klineServiceTestSuite) TestKlinesArrayResponse() {
+	data := []byte(`[
+		[1796256000000,"25.000","25.000","20.000","20.000","2.40",1796342399999,"50.00000",4,"0.40","10.00000","0"]
+	]`)
+	s.mockDo(data, nil)
+	defer s.assertDo()
+
+	symbol := "BTC-261225-85000-C"
+	interval := "1d"
+	s.assertReq(func(r *request) {
+		e := newRequest().setParams(params{
+			"symbol":   symbol,
+			"interval": interval,
+		})
+		s.assertRequestEqual(e, r)
+	})
+	klines, err := s.client.NewKlinesService().Symbol(symbol).
+		Interval(interval).Do(newContext())
+	s.r().NoError(err)
+	s.Len(klines, 1)
+	s.assertKlineEqual(&Kline{
+		OpenTime:    1796256000000,
+		Open:        "25.000",
+		High:        "25.000",
+		Low:         "20.000",
+		Close:       "20.000",
+		Volume:      "2.40",
+		CloseTime:   1796342399999,
+		Amount:      "50.00000",
+		TradeCount:  4,
+		TakerVolume: "0.40",
+		TakerAmount: "10.00000",
+		Interval:    "1d",
+	}, klines[0])
+}
+
 func (s *klineServiceTestSuite) assertKlineEqual(e, a *Kline) {
 	r := s.r()
 	r.Equal(e.OpenTime, a.OpenTime, "OpenTime")
