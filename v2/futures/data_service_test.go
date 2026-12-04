@@ -326,6 +326,18 @@ func (s *basisServiceTestSuite) TestBasis() {
 	s.assertBasissEqual(e, res)
 }
 
+func (s *basisServiceTestSuite) TestBasisWithoutLimit() {
+	data := []byte(`[]`)
+	s.mockDo(data, nil)
+	defer s.assertDo()
+	s.assertReq(func(r *request) {
+		e := newRequest().setParam("pair", "BTCUSDT").setParam("contractType", "PERPETUAL").setParam("period", "5m")
+		s.assertRequestEqual(e, r)
+	})
+	_, err := s.client.NewBasisService().Pair("BTCUSDT").ContractType("PERPETUAL").Period("5m").Do(newContext())
+	s.r().NoError(err)
+}
+
 func (s *basisServiceTestSuite) assertBasisEqual(e, a *Basis) {
 	r := s.r()
 	r.Equal(e.Pair, a.Pair, "Pair")

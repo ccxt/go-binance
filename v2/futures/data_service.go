@@ -258,10 +258,10 @@ func (s *TakerLongShortRatioService) Do(ctx context.Context, opts ...RequestOpti
 
 type BasisService struct {
 	c            *Client
-	pair         string // for example, BTCUSDT
-	contractType string // CURRENT_QUARTER, NEXT_QUARTER, PERPETUAL
-	period       string // "5m","15m","30m","1h","2h","4h","6h","12h","1d"
-	limit        uint32 // default 30, max 500
+	pair         string  // for example, BTCUSDT
+	contractType string  // CURRENT_QUARTER, NEXT_QUARTER, PERPETUAL
+	period       string  // "5m","15m","30m","1h","2h","4h","6h","12h","1d"
+	limit        *uint32 // default 30, max 500
 	startTime    *uint64
 	endTime      *uint64
 }
@@ -293,7 +293,7 @@ func (s *BasisService) Period(period string) *BasisService {
 }
 
 func (s *BasisService) Limit(limit uint32) *BasisService {
-	s.limit = limit
+	s.limit = &limit
 	return s
 }
 
@@ -315,7 +315,9 @@ func (s *BasisService) Do(ctx context.Context, opts ...RequestOption) (res []*Ba
 	r.setParam("pair", s.pair)
 	r.setParam("contractType", s.contractType)
 	r.setParam("period", s.period)
-	r.setParam("limit", s.limit)
+	if s.limit != nil {
+		r.setParam("limit", *s.limit)
+	}
 	if s.startTime != nil {
 		r.setParam("startTime", *s.startTime)
 	}
