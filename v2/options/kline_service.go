@@ -75,6 +75,27 @@ func (s *KlinesService) Do(ctx context.Context, opts ...RequestOption) (res []*K
 	res = make([]*Kline, num)
 	for i := 0; i < num; i++ {
 		item := j.GetIndex(i)
+		if arr, ok := item.Interface().([]interface{}); ok {
+			if len(arr) < 11 {
+				err = fmt.Errorf("invalid kline response")
+				return []*Kline{}, err
+			}
+			res[i] = &Kline{
+				OpenTime:    item.GetIndex(0).MustInt64(),
+				Open:        item.GetIndex(1).MustString(),
+				High:        item.GetIndex(2).MustString(),
+				Low:         item.GetIndex(3).MustString(),
+				Close:       item.GetIndex(4).MustString(),
+				Volume:      item.GetIndex(5).MustString(),
+				CloseTime:   item.GetIndex(6).MustInt64(),
+				Amount:      item.GetIndex(7).MustString(),
+				TradeCount:  item.GetIndex(8).MustInt64(),
+				TakerVolume: item.GetIndex(9).MustString(),
+				TakerAmount: item.GetIndex(10).MustString(),
+				Interval:    s.interval,
+			}
+			continue
+		}
 		if len(item.MustMap()) < 12 {
 			err = fmt.Errorf("invalid kline response")
 			return []*Kline{}, err
