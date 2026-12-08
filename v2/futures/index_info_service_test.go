@@ -1,6 +1,7 @@
 package futures
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -60,6 +61,16 @@ func (s *indexInfoServiceTestSuite) TestIndexInfo() {
 					WeightInPercentage: "0.05457000"}}}}
 
 	s.assertIndexInfosEqual(e, res)
+}
+
+func (s *indexInfoServiceTestSuite) TestIndexInfoEndpoint() {
+	s.mockDo([]byte(`[]`), nil)
+	defer s.assertDo()
+
+	_, err := s.client.NewIndexInfoService().Do(newContext())
+	s.r().NoError(err)
+	req := s.client.Calls[0].Arguments.Get(0).(*http.Request)
+	s.r().Equal("/fapi/v1/indexInfo", req.URL.Path)
 }
 
 func (s *indexInfoServiceTestSuite) assertIndexInfoEqual(e, a *IndexInfo) {
