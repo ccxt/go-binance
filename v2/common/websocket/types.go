@@ -37,6 +37,12 @@ const (
 
 	// SPOT
 
+	// SessionLogonSpotWsApiMethod define method for authenticating the websocket API session (Ed25519 keys only)
+	SessionLogonSpotWsApiMethod WsApiMethodType = "session.logon"
+
+	// UserDataStreamSubscribeSpotWsApiMethod define method for user data stream subscription on an authenticated session
+	UserDataStreamSubscribeSpotWsApiMethod WsApiMethodType = "userDataStream.subscribe"
+
 	// UserDataStreamSubscribeSignatureSpotWsApiMethod define method for user data stream subscription via websocket API with signature
 	UserDataStreamSubscribeSignatureSpotWsApiMethod WsApiMethodType = "userDataStream.subscribe.signature"
 

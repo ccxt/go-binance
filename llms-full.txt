@@ -48,7 +48,7 @@ This file is the complete LLM reference for the library: how to use it, the conv
 - **Proxy.** `binance.NewProxiedClient(apiKey, secretKey, proxyUrl)` (also in `futures`, `delivery`, `options`, `portfolio`, `portfolio_pro`) for REST; `SetWsProxyUrl(url)` for websockets.
 - **Testnet and demo.** Set the package-level flag before creating clients or opening websockets: `binance.UseTestnet = true`, `futures.UseTestnet = true`, `delivery.UseTestnet = true`, `options.UseTestnet = true`. `UseDemo` switches to Binance demo trading in the same way. Testnet needs its own API keys. Portfolio Margin has no testnet.
 - **Websocket streams.** Package-level functions named `WsXXXServe(args..., handler, errHandler)` return `(doneC, stopC chan struct{}, err error)`. Send to or close `stopC` to stop the stream; `doneC` is closed when it ends. `WsCombinedXXXServe` variants subscribe to several symbols on one connection. Package variables `WebsocketKeepalive`, `WebsocketTimeout` and `WebsocketPongTimeout` control keepalive.
-- **User data streams.** Get a listen key with `client.NewStartUserStreamService().Do(ctx)`, pass it to `WsUserDataServe`, and refresh it with `NewKeepaliveUserStreamService` (Binance expires listen keys after 60 minutes).
+- **User data streams.** On spot, use `binance.WsUserDataServeSignature(apiKey, secretKey, keyType, timeOffset, handler, errHandler)`. It sends `userDataStream.subscribe.signature` over the websocket API; `keyType` is `common.KeyTypeHmac`, `common.KeyTypeRsa` or `common.KeyTypeEd25519`, and an empty string means HMAC. Events arrive as `*binance.WsUserDataEvent` with `Event` set to one of `outboundAccountPosition`, `balanceUpdate`, `executionReport`, `listStatus`, `externalLockUpdate` or `eventStreamTerminated` (the `binance.UserDataEventType...` constants). A rejected subscription is passed to `errHandler` as `*common.APIError`. With an Ed25519 key you can instead call `binance.WsUserDataServeLogon(apiKey, privateKeyPEM, timeOffset, handler, errHandler)`, which authenticates the session once with `session.logon` and then sends an unsigned `userDataStream.subscribe`; Binance allows session logon for Ed25519 keys only, and a rejected logon is returned as the function's error. Binance removed the spot and margin listen-key endpoints (`/api/v3/userDataStream`, `/sapi/v1/userDataStream`) on 2026-02-20, so `NewStartUserStreamService`, the margin listen-key services and `binance.WsUserDataServe` are deprecated. In `futures`, `delivery`, `options` and `portfolio`, listen keys are still used: get one with `client.NewStartUserStreamService().Do(ctx)`, pass it to that package's `WsUserDataServe`, and refresh it with `NewKeepaliveUserStreamService` (listen keys expire after 60 minutes).
 - **Websocket API** (orders over websocket). Services such as `binance.NewOrderCreateWsService(apiKey, secretKey)` and `futures.NewOrderPlaceWsService(apiKey, secretKey)` hold a persistent connection. `SyncDo(requestID, request)` waits for the response; `Do(requestID, request)` sends without waiting, and responses arrive on `GetReadChannel()` with errors on `GetReadErrorChannel()`.
 
 ## Usage guide
@@ -330,7 +330,7 @@ if err != nil {
 
 #### User Data
 
-**⚠️ Deprecated:** The listen key method (`WsUserDataServe`) is deprecated. Use `WsUserDataServeSignature` instead.
+**⚠️ Deprecated:** Binance removed the spot listen key endpoints (`POST`/`PUT`/`DELETE /api/v3/userDataStream`) and the listen key streams on 2026-02-20, so `NewStartUserStreamService` and `WsUserDataServe` no longer work for spot. Use `WsUserDataServeSignature` instead. It subscribes over the WebSocket API with `userDataStream.subscribe.signature` and works with HMAC, RSA and Ed25519 keys.
 
 **Recommended Method (Websocket API):**
 
@@ -356,9 +356,15 @@ userDataHandler := func(event *binance.WsUserDataEvent) {
         fmt.Printf("Order Update: %+v\n", event.OrderUpdate)
     case binance.UserDataEventTypeListStatus:
         fmt.Printf("OCO Update: %+v\n", event.OCOUpdate)
+    case binance.UserDataEventTypeExternalLockUpdate:
+        fmt.Printf("External Lock Update: %+v\n", event.ExternalLockUpdate)
+    case binance.UserDataEventTypeEventStreamTerminated:
+        fmt.Println("Stream terminated by Binance, subscribe again")
     }
 }
 
+// A rejected subscription (for example an invalid signature) is reported here
+// as a *common.APIError.
 errHandler := func(err error) {
     fmt.Println(err)
 }
@@ -373,6 +379,32 @@ doneC, stopC, err := binance.WsUserDataServeSignature(
     errHandler,       // Error handler
 )
 if err != nil {
+    fmt.Println(err)
+    return
+}
+<-doneC
+```
+
+**Ed25519 session authentication:**
+
+With an Ed25519 API key you can instead authenticate the websocket session once. `WsUserDataServeLogon` sends `session.logon` signed with your private key and then subscribes with `userDataStream.subscribe`. Binance supports session authentication for Ed25519 keys only; for HMAC and RSA keys keep using `WsUserDataServeSignature`.
+
+```golang
+privateKey, err := os.ReadFile("ed25519-private-key.pem") // PEM-encoded PKCS#8 private key
+if err != nil {
+    fmt.Println(err)
+    return
+}
+
+doneC, stopC, err := binance.WsUserDataServeLogon(
+    apiKey,             // API key registered with the Ed25519 public key
+    string(privateKey), // Ed25519 private key in PEM format
+    timeOffset,         // Time offset in milliseconds (usually 0)
+    userDataHandler,    // Event handler
+    errHandler,         // Error handler
+)
+if err != nil {
+    // a rejected logon is returned here as a *common.APIError
     fmt.Println(err)
     return
 }
@@ -588,9 +620,9 @@ Import `github.com/adshao/go-binance/v2`. Create the client with `binance.NewCli
 - `client.NewGetDepositAddressService()` — `GET /sapi/v1/capital/deposit/address`. params: `Coin`, `Network`; `Do` returns `*GetDepositAddressResponse`
 - `client.NewCreateWithdrawService()` — `POST /sapi/v1/capital/withdraw/apply`. params: `Coin`, `WithdrawOrderID`, `Network`, `Address`, `AddressTag`, `Amount`, `TransactionFeeFlag`, `Name`, `WalletType`; `Do` returns `*CreateWithdrawResponse`
 - `client.NewListWithdrawsService()` — `GET /sapi/v1/capital/withdraw/history`. params: `Coin`, `WithdrawOrderId`, `Status`, `StartTime`, `EndTime`, `Offset`, `Limit`, `IdList`; `Do` returns `[]*Withdraw`
-- `client.NewStartUserStreamService()` — `POST /api/v3/userDataStream`. `Do` returns `string`
-- `client.NewKeepaliveUserStreamService()` — `PUT /api/v3/userDataStream`. params: `ListenKey`
-- `client.NewCloseUserStreamService()` — `DELETE /api/v3/userDataStream`. params: `ListenKey`
+- `client.NewStartUserStreamService()` — `POST /api/v3/userDataStream`. `Do` returns `string`. Deprecated: endpoint removed by Binance on 2026-02-20
+- `client.NewKeepaliveUserStreamService()` — `PUT /api/v3/userDataStream`. params: `ListenKey`. Deprecated: endpoint removed by Binance on 2026-02-20
+- `client.NewCloseUserStreamService()` — `DELETE /api/v3/userDataStream`. params: `ListenKey`. Deprecated: endpoint removed by Binance on 2026-02-20
 - `client.NewExchangeInfoService()` — `GET /api/v3/exchangeInfo`. params: `Symbol`, `Symbols`, `Permissions`, `ShowPermissionSets`; `Do` returns `*ExchangeInfo`
 - `client.NewRateLimitService()` — `GET /api/v3/rateLimit/order`. `Do` returns `[]*RateLimitFull`
 - `client.NewGetAssetDetailService()` — `GET /sapi/v1/asset/assetDetail`. params: `Asset`; `Do` returns `map[string]AssetDetail`
@@ -622,12 +654,12 @@ Import `github.com/adshao/go-binance/v2`. Create the client with `binance.NewCli
 - `client.NewListMarginTradesService()` — `GET /sapi/v1/margin/myTrades`. params: `Symbol`, `IsIsolated`, `StartTime`, `EndTime`, `Limit`, `FromID`; `Do` returns `[]*TradeV3`
 - `client.NewGetMaxBorrowableService()` — `GET /sapi/v1/margin/maxBorrowable`. params: `Asset`, `IsolatedSymbol`; `Do` returns `*MaxBorrowable`
 - `client.NewGetMaxTransferableService()` — `GET /sapi/v1/margin/maxTransferable`. params: `Asset`; `Do` returns `*MaxTransferable`
-- `client.NewStartMarginUserStreamService()` — `POST /sapi/v1/userDataStream`. `Do` returns `string`
-- `client.NewKeepaliveMarginUserStreamService()` — `PUT /sapi/v1/userDataStream`. params: `ListenKey`
-- `client.NewCloseMarginUserStreamService()` — `DELETE /sapi/v1/userDataStream`. params: `ListenKey`
-- `client.NewStartIsolatedMarginUserStreamService()` — `POST /sapi/v1/userDataStream/isolated`. params: `Symbol`; `Do` returns `string`
-- `client.NewKeepaliveIsolatedMarginUserStreamService()` — `PUT /sapi/v1/userDataStream/isolated`. params: `Symbol`, `ListenKey`
-- `client.NewCloseIsolatedMarginUserStreamService()` — `DELETE /sapi/v1/userDataStream/isolated`. params: `ListenKey`, `Symbol`
+- `client.NewStartMarginUserStreamService()` — `POST /sapi/v1/userDataStream`. `Do` returns `string`. Deprecated: endpoint removed by Binance on 2026-02-20
+- `client.NewKeepaliveMarginUserStreamService()` — `PUT /sapi/v1/userDataStream`. params: `ListenKey`. Deprecated: endpoint removed by Binance on 2026-02-20
+- `client.NewCloseMarginUserStreamService()` — `DELETE /sapi/v1/userDataStream`. params: `ListenKey`. Deprecated: endpoint removed by Binance on 2026-02-20
+- `client.NewStartIsolatedMarginUserStreamService()` — `POST /sapi/v1/userDataStream/isolated`. params: `Symbol`; `Do` returns `string`. Deprecated: endpoint removed by Binance on 2026-02-20
+- `client.NewKeepaliveIsolatedMarginUserStreamService()` — `PUT /sapi/v1/userDataStream/isolated`. params: `Symbol`, `ListenKey`. Deprecated: endpoint removed by Binance on 2026-02-20
+- `client.NewCloseIsolatedMarginUserStreamService()` — `DELETE /sapi/v1/userDataStream/isolated`. params: `ListenKey`, `Symbol`. Deprecated: endpoint removed by Binance on 2026-02-20
 - `client.NewMarginInterestHistoryService()` — `GET /sapi/v1/margin/interestHistory`. params: `Asset`, `IsolatedSymbol`, `StartTime`, `EndTime`, `Current`, `Size`; `Do` returns `*MarginInterestHistory`
 - `client.NewMarginInterestRateHistoryService()` — `GET /sapi/v1/margin/interestRateHistory`. params: `Asset`, `VipLevel`, `StartTime`, `EndTime`; `Do` returns `*MarginInterestRateHistory`
 - `client.NewMarginNextHourlyInterestRateService()` — `GET /sapi/v1/margin/next-hourly-interest-rate`. params: `Assets`, `Isolated`; `Do` returns `*MarginNextHourlyInterestRate`
@@ -747,7 +779,7 @@ Import `github.com/adshao/go-binance/v2`. Create the client with `binance.NewCli
 - `client.NewDualInvestmentService().SubscribeService()` — `POST /sapi/v1/dci/product/subscribe`. params: `ID`, `OrderID`, `DepositAmount`, `AutoCompoundPlan`; `Do` returns `*SubscribeDualInvestmentResp`
 - `client.NewDualInvestmentService().EditAutoCompoundStatusService()` — `POST /sapi/v1/dci/product/auto_compound/edit-status`. params: `PositionID`, `AutoCompoundPlan`; `Do` returns `*EditAutoCompoundStatusDualInvestmentResp`
 
-#### Websocket streams (25)
+#### Websocket streams (26)
 
 All return `(doneC, stopC chan struct{}, err error)`.
 
@@ -765,8 +797,9 @@ All return `(doneC, stopC chan struct{}, err error)`.
 - `binance.WsCombinedAggTradeServe(symbols []string, handler WsAggTradeHandler, errHandler ErrHandler)` — is similar to WsAggTradeServe, but it handles multiple symbolx
 - `binance.WsTradeServe(symbol string, handler WsTradeHandler, errHandler ErrHandler)` — serve websocket handler with a symbol
 - `binance.WsCombinedTradeServe(symbols []string, handler WsCombinedTradeHandler, errHandler ErrHandler)`
-- `binance.WsUserDataServe(listenKey string, handler WsUserDataHandler, errHandler ErrHandler)` — serve user data handler with listen key Deprecated: Listen key management is deprecated. Use WsUserDataServeSignature instead.
+- `binance.WsUserDataServe(listenKey string, handler WsUserDataHandler, errHandler ErrHandler)` — serve user data handler with listen key Deprecated: Listen key management is deprecated. Use WsUserDataServeSignature instead.. Deprecated: use `binance.WsUserDataServeSignature`
 - `binance.WsUserDataServeSignature(apiKey, secretKey string, keyType string, timeOffset int64, handler WsUserDataHandler, errHandler ErrHandler)` — serves user data handler using signature-based subscription via WebSocket API. This is the recommended method as listen key management has been deprecated by Binance. It connects to the WebSocket API endpoint and subscribes to user data stream using signature authentication.
+- `binance.WsUserDataServeLogon(apiKey, privateKey string, timeOffset int64, handler WsUserDataHandler, errHandler ErrHandler)` — serves user data handler on a WebSocket API session authenticated with `session.logon`; Ed25519 keys only, `privateKey` is the PEM-encoded PKCS#8 private key
 - `binance.WsCombinedMarketStatServe(symbols []string, handler WsMarketStatHandler, errHandler ErrHandler)` — is similar to WsMarketStatServe, but it handles multiple symbolx
 - `binance.WsMarketStatServe(symbol string, handler WsMarketStatHandler, errHandler ErrHandler)` — serve websocket that push 24hr statistics for single market every second
 - `binance.WsAllMarketsStatServe(handler WsAllMarketsStatHandler, errHandler ErrHandler)` — serve websocket that push 24hr statistics for all market every second

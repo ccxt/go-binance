@@ -314,7 +314,7 @@ if err != nil {
 
 #### User Data
 
-**⚠️ Deprecated:** The listen key method (`WsUserDataServe`) is deprecated. Use `WsUserDataServeSignature` instead.
+**⚠️ Deprecated:** Binance removed the spot listen key endpoints (`POST`/`PUT`/`DELETE /api/v3/userDataStream`) and the listen key streams on 2026-02-20, so `NewStartUserStreamService` and `WsUserDataServe` no longer work for spot. Use `WsUserDataServeSignature` instead. It subscribes over the WebSocket API with `userDataStream.subscribe.signature` and works with HMAC, RSA and Ed25519 keys.
 
 **Recommended Method (Websocket API):**
 
@@ -340,9 +340,15 @@ userDataHandler := func(event *binance.WsUserDataEvent) {
         fmt.Printf("Order Update: %+v\n", event.OrderUpdate)
     case binance.UserDataEventTypeListStatus:
         fmt.Printf("OCO Update: %+v\n", event.OCOUpdate)
+    case binance.UserDataEventTypeExternalLockUpdate:
+        fmt.Printf("External Lock Update: %+v\n", event.ExternalLockUpdate)
+    case binance.UserDataEventTypeEventStreamTerminated:
+        fmt.Println("Stream terminated by Binance, subscribe again")
     }
 }
 
+// A rejected subscription (for example an invalid signature) is reported here
+// as a *common.APIError.
 errHandler := func(err error) {
     fmt.Println(err)
 }
@@ -357,6 +363,32 @@ doneC, stopC, err := binance.WsUserDataServeSignature(
     errHandler,       // Error handler
 )
 if err != nil {
+    fmt.Println(err)
+    return
+}
+<-doneC
+```
+
+**Ed25519 session authentication:**
+
+With an Ed25519 API key you can instead authenticate the websocket session once. `WsUserDataServeLogon` sends `session.logon` signed with your private key and then subscribes with `userDataStream.subscribe`. Binance supports session authentication for Ed25519 keys only; for HMAC and RSA keys keep using `WsUserDataServeSignature`.
+
+```golang
+privateKey, err := os.ReadFile("ed25519-private-key.pem") // PEM-encoded PKCS#8 private key
+if err != nil {
+    fmt.Println(err)
+    return
+}
+
+doneC, stopC, err := binance.WsUserDataServeLogon(
+    apiKey,             // API key registered with the Ed25519 public key
+    string(privateKey), // Ed25519 private key in PEM format
+    timeOffset,         // Time offset in milliseconds (usually 0)
+    userDataHandler,    // Event handler
+    errHandler,         // Error handler
+)
+if err != nil {
+    // a rejected logon is returned here as a *common.APIError
     fmt.Println(err)
     return
 }
@@ -579,9 +611,9 @@ Every REST endpoint is exposed as a service created from a client (`client.NewXX
 - `NewGetDepositAddressService()` — `GET /sapi/v1/capital/deposit/address`
 - `NewCreateWithdrawService()` — `POST /sapi/v1/capital/withdraw/apply`
 - `NewListWithdrawsService()` — `GET /sapi/v1/capital/withdraw/history`
-- `NewStartUserStreamService()` — `POST /api/v3/userDataStream`
-- `NewKeepaliveUserStreamService()` — `PUT /api/v3/userDataStream`
-- `NewCloseUserStreamService()` — `DELETE /api/v3/userDataStream`
+- `NewStartUserStreamService()` — `POST /api/v3/userDataStream` (deprecated: endpoint removed by Binance)
+- `NewKeepaliveUserStreamService()` — `PUT /api/v3/userDataStream` (deprecated: endpoint removed by Binance)
+- `NewCloseUserStreamService()` — `DELETE /api/v3/userDataStream` (deprecated: endpoint removed by Binance)
 - `NewExchangeInfoService()` — `GET /api/v3/exchangeInfo`
 - `NewRateLimitService()` — `GET /api/v3/rateLimit/order`
 - `NewGetAssetDetailService()` — `GET /sapi/v1/asset/assetDetail`
@@ -613,12 +645,12 @@ Every REST endpoint is exposed as a service created from a client (`client.NewXX
 - `NewListMarginTradesService()` — `GET /sapi/v1/margin/myTrades`
 - `NewGetMaxBorrowableService()` — `GET /sapi/v1/margin/maxBorrowable`
 - `NewGetMaxTransferableService()` — `GET /sapi/v1/margin/maxTransferable`
-- `NewStartMarginUserStreamService()` — `POST /sapi/v1/userDataStream`
-- `NewKeepaliveMarginUserStreamService()` — `PUT /sapi/v1/userDataStream`
-- `NewCloseMarginUserStreamService()` — `DELETE /sapi/v1/userDataStream`
-- `NewStartIsolatedMarginUserStreamService()` — `POST /sapi/v1/userDataStream/isolated`
-- `NewKeepaliveIsolatedMarginUserStreamService()` — `PUT /sapi/v1/userDataStream/isolated`
-- `NewCloseIsolatedMarginUserStreamService()` — `DELETE /sapi/v1/userDataStream/isolated`
+- `NewStartMarginUserStreamService()` — `POST /sapi/v1/userDataStream` (deprecated: endpoint removed by Binance)
+- `NewKeepaliveMarginUserStreamService()` — `PUT /sapi/v1/userDataStream` (deprecated: endpoint removed by Binance)
+- `NewCloseMarginUserStreamService()` — `DELETE /sapi/v1/userDataStream` (deprecated: endpoint removed by Binance)
+- `NewStartIsolatedMarginUserStreamService()` — `POST /sapi/v1/userDataStream/isolated` (deprecated: endpoint removed by Binance)
+- `NewKeepaliveIsolatedMarginUserStreamService()` — `PUT /sapi/v1/userDataStream/isolated` (deprecated: endpoint removed by Binance)
+- `NewCloseIsolatedMarginUserStreamService()` — `DELETE /sapi/v1/userDataStream/isolated` (deprecated: endpoint removed by Binance)
 - `NewMarginInterestHistoryService()` — `GET /sapi/v1/margin/interestHistory`
 - `NewMarginInterestRateHistoryService()` — `GET /sapi/v1/margin/interestRateHistory`
 - `NewMarginNextHourlyInterestRateService()` — `GET /sapi/v1/margin/next-hourly-interest-rate`
@@ -741,7 +773,7 @@ Every REST endpoint is exposed as a service created from a client (`client.NewXX
 </details>
 
 <details>
-<summary>Websocket streams: 25 functions</summary>
+<summary>Websocket streams: 26 functions</summary>
 
 - `WsPartialDepthServe`
 - `WsPartialDepthServe100Ms`
@@ -757,8 +789,9 @@ Every REST endpoint is exposed as a service created from a client (`client.NewXX
 - `WsCombinedAggTradeServe`
 - `WsTradeServe`
 - `WsCombinedTradeServe`
-- `WsUserDataServe`
+- `WsUserDataServe` (deprecated: use `WsUserDataServeSignature`)
 - `WsUserDataServeSignature`
+- `WsUserDataServeLogon`
 - `WsCombinedMarketStatServe`
 - `WsMarketStatServe`
 - `WsAllMarketsStatServe`

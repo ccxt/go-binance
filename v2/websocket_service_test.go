@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/adshao/go-binance/v2/common"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -1880,4 +1881,60 @@ func (s *websocketServiceTestSuite) TestWsUserDataServeSignatureErrorWithEmptyCr
 	_, _, err := WsUserDataServeSignature(apiKey, secretKey, keyType, timeOffset, handler, errHandler)
 
 	s.r().Error(err)
+}
+
+func (s *websocketServiceTestSuite) TestParseWsApiUserDataMessage() {
+	// successful response to the subscription request is skipped
+	event, err := parseWsApiUserDataMessage([]byte(`{"id":"d3df8a21","status":200,"result":{"subscriptionId":0}}`))
+	s.r().NoError(err)
+	s.r().Nil(event)
+
+	// failed response is returned as an API error
+	event, err = parseWsApiUserDataMessage([]byte(`{"id":"d3df8a21","status":400,"error":{"code":-1022,"msg":"Signature for this request is not valid."}}`))
+	s.r().Nil(event)
+	apiErr, ok := err.(*common.APIError)
+	s.r().True(ok)
+	s.r().Equal(int64(-1022), apiErr.Code)
+	s.r().Equal("Signature for this request is not valid.", apiErr.Message)
+
+	// invalid JSON
+	_, err = parseWsApiUserDataMessage([]byte(`not json`))
+	s.r().Error(err)
+
+	// wrapped events, using example data from
+	// https://github.com/binance/binance-spot-api-docs/blob/master/user-data-stream.md
+	event, err = parseWsApiUserDataMessage([]byte(`{
+		"subscriptionId": 0,
+		"event": {"e": "balanceUpdate", "E": 1573200697110, "a": "BTC", "d": "100.00000000", "T": 1573200697068}
+	}`))
+	s.r().NoError(err)
+	s.r().Equal(UserDataEventTypeBalanceUpdate, event.Event)
+	s.r().Equal(int64(1573200697110), event.Time)
+	s.r().Equal(WsBalanceUpdate{Asset: "BTC", Change: "100.00000000", TransactionTime: 1573200697068}, event.BalanceUpdate)
+
+	event, err = parseWsApiUserDataMessage([]byte(`{
+		"subscriptionId": 0,
+		"event": {"e": "externalLockUpdate", "E": 1581557507324, "a": "NEO", "d": "10.00000000", "T": 1581557507268}
+	}`))
+	s.r().NoError(err)
+	s.r().Equal(UserDataEventTypeExternalLockUpdate, event.Event)
+	s.r().Equal(WsExternalLockUpdate{Asset: "NEO", Delta: "10.00000000", TransactionTime: 1581557507268}, event.ExternalLockUpdate)
+
+	event, err = parseWsApiUserDataMessage([]byte(`{
+		"subscriptionId": 0,
+		"event": {"e": "eventStreamTerminated", "E": 1728973001334}
+	}`))
+	s.r().NoError(err)
+	s.r().Equal(UserDataEventTypeEventStreamTerminated, event.Event)
+	s.r().Equal(int64(1728973001334), event.Time)
+
+	event, err = parseWsApiUserDataMessage([]byte(`{
+		"subscriptionId": 0,
+		"event": {"e": "executionReport", "E": 1499405658658, "s": "ETHBTC", "x": "NEW", "X": "NEW", "i": 4293153}
+	}`))
+	s.r().NoError(err)
+	s.r().Equal(UserDataEventTypeExecutionReport, event.Event)
+	s.r().Equal("ETHBTC", event.OrderUpdate.Symbol)
+	s.r().Equal("NEW", event.OrderUpdate.Status)
+	s.r().Equal(int64(4293153), event.OrderUpdate.Id)
 }

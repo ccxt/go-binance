@@ -6,6 +6,9 @@ import (
 )
 
 // StartUserStreamService create listen key for user stream service
+//
+// Deprecated: Binance removed the spot listen key endpoints on 2026-02-20.
+// Use WsUserDataServeSignature, which subscribes over the WebSocket API instead.
 type StartUserStreamService struct {
 	c *Client
 }
@@ -30,6 +33,9 @@ func (s *StartUserStreamService) Do(ctx context.Context, opts ...RequestOption) 
 }
 
 // KeepaliveUserStreamService update listen key
+//
+// Deprecated: Binance removed the spot listen key endpoints on 2026-02-20.
+// Use WsUserDataServeSignature, which subscribes over the WebSocket API instead.
 type KeepaliveUserStreamService struct {
 	c         *Client
 	listenKey string
@@ -54,6 +60,9 @@ func (s *KeepaliveUserStreamService) Do(ctx context.Context, opts ...RequestOpti
 }
 
 // CloseUserStreamService delete listen key
+//
+// Deprecated: Binance removed the spot listen key endpoints on 2026-02-20.
+// Use WsUserDataServeSignature, which subscribes over the WebSocket API instead.
 type CloseUserStreamService struct {
 	c         *Client
 	listenKey string
