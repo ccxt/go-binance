@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/adshao/go-binance/v2/common"
 	"github.com/adshao/go-binance/v2/common/websocket"
 	"github.com/google/uuid"
 	gorilla "github.com/gorilla/websocket"
@@ -553,6 +554,8 @@ type WsUserDataEvent struct {
 	BalanceUpdate WsBalanceUpdate
 	OrderUpdate   WsOrderUpdate
 	OCOUpdate     WsOCOUpdate
+	// ExternalLockUpdate is set for externalLockUpdate events.
+	ExternalLockUpdate WsExternalLockUpdate
 }
 
 type WsAccountUpdateList struct {
@@ -570,6 +573,14 @@ type WsAccountUpdate struct {
 type WsBalanceUpdate struct {
 	Asset           string `json:"a"`
 	Change          string `json:"d"`
+	TransactionTime int64  `json:"T"`
+}
+
+// WsExternalLockUpdate is sent when part of the spot wallet balance is locked or
+// unlocked by an external system, for example when used as margin collateral.
+type WsExternalLockUpdate struct {
+	Asset           string `json:"a"`
+	Delta           string `json:"d"`
 	TransactionTime int64  `json:"T"`
 }
 
@@ -664,7 +675,9 @@ type WsOCOOrder struct {
 type WsUserDataHandler func(event *WsUserDataEvent)
 
 // WsUserDataServe serve user data handler with listen key
-// Deprecated: Listen key management is deprecated. Use WsUserDataServeSignature instead.
+//
+// Deprecated: Binance removed the spot listen key endpoints and the listen key
+// streams on 2026-02-20. Use WsUserDataServeSignature instead.
 func WsUserDataServe(listenKey string, handler WsUserDataHandler, errHandler ErrHandler) (doneC, stopC chan struct{}, err error) {
 	endpoint := fmt.Sprintf("%s/%s", getWsEndpoint(), listenKey)
 	cfg := newWsConfig(endpoint)
@@ -718,11 +731,14 @@ func WsUserDataServe(listenKey string, handler WsUserDataHandler, errHandler Err
 // WsUserDataServeSignature serves user data handler using signature-based subscription via WebSocket API.
 // This is the recommended method as listen key management has been deprecated by Binance.
 // It connects to the WebSocket API endpoint and subscribes to user data stream using signature authentication.
+// An empty keyType defaults to HMAC.
+// It works with HMAC, RSA and Ed25519 keys. With an Ed25519 key, WsUserDataServeLogon is an alternative
+// that authenticates the session once instead of signing the subscription.
 func WsUserDataServeSignature(apiKey, secretKey string, keyType string, timeOffset int64, handler WsUserDataHandler, errHandler ErrHandler) (doneC, stopC chan struct{}, err error) {
+	if keyType == "" {
+		keyType = common.KeyTypeHmac
+	}
 	cfg := newWsConfig(getWsApiEndpoint())
-
-	doneC = make(chan struct{})
-	stopC = make(chan struct{})
 
 	conn, err := WsGetReadWriteConnection(cfg)
 	if err != nil {
@@ -754,6 +770,98 @@ func WsUserDataServeSignature(apiKey, secretKey string, keyType string, timeOffs
 		return nil, nil, err
 	}
 
+	doneC, stopC = serveWsApiUserData(conn, handler, errHandler)
+	return doneC, stopC, nil
+}
+
+// WsUserDataServeLogon serves user data handler using an authenticated WebSocket API session.
+// It logs the connection in with session.logon and then subscribes with userDataStream.subscribe,
+// so only the logon request is signed. Binance supports session authentication for Ed25519 keys
+// only: privateKey must be the PEM-encoded PKCS#8 Ed25519 private key that belongs to apiKey.
+// For HMAC or RSA keys use WsUserDataServeSignature.
+func WsUserDataServeLogon(apiKey, privateKey string, timeOffset int64, handler WsUserDataHandler, errHandler ErrHandler) (doneC, stopC chan struct{}, err error) {
+	// Sign the logon request before connecting so that an invalid key fails fast.
+	logonID := uuid.New().String()
+	logonRequest, err := websocket.CreateRequest(
+		websocket.NewRequestData(logonID, apiKey, privateKey, timeOffset, common.KeyTypeEd25519),
+		websocket.SessionLogonSpotWsApiMethod,
+		map[string]any{},
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	subscribeRequest, err := json.Marshal(websocket.WsApiRequest{
+		Id:     uuid.New().String(),
+		Method: websocket.UserDataStreamSubscribeSpotWsApiMethod,
+		Params: map[string]any{"apiKey": apiKey},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	conn, err := WsGetReadWriteConnection(newWsConfig(getWsApiEndpoint()))
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err = conn.WriteMessage(gorilla.TextMessage, logonRequest); err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	// Wait for the logon response; subscribing is only allowed on an authenticated session.
+	if err = waitWsApiResponse(conn, logonID); err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+
+	if err = conn.WriteMessage(gorilla.TextMessage, subscribeRequest); err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+
+	doneC, stopC = serveWsApiUserData(conn, handler, errHandler)
+	return doneC, stopC, nil
+}
+
+// waitWsApiResponse reads from conn until the response to the request with the given id
+// arrives. It returns an *common.APIError when the request was rejected.
+func waitWsApiResponse(conn *gorilla.Conn, requestID string) error {
+	if err := conn.SetReadDeadline(time.Now().Add(WebsocketTimeoutReadWriteConnection)); err != nil {
+		return err
+	}
+	defer conn.SetReadDeadline(time.Time{})
+
+	for {
+		_, message, err := conn.ReadMessage()
+		if err != nil {
+			return err
+		}
+		j, err := newJSON(message)
+		if err != nil {
+			return err
+		}
+		// A rejected session is reported with a null id.
+		id, hasID := j.CheckGet("id")
+		if !hasID || (id.Interface() != nil && id.MustString() != requestID) {
+			continue
+		}
+		if j.Get("status").MustInt() == 200 {
+			return nil
+		}
+		return &common.APIError{
+			Code:     j.GetPath("error", "code").MustInt64(),
+			Message:  j.GetPath("error", "msg").MustString(),
+			Response: message,
+		}
+	}
+}
+
+// serveWsApiUserData reads user data events from a subscribed WebSocket API connection
+// until the connection fails or stopC is closed.
+func serveWsApiUserData(conn *gorilla.Conn, handler WsUserDataHandler, errHandler ErrHandler) (doneC, stopC chan struct{}) {
+	doneC = make(chan struct{})
+	stopC = make(chan struct{})
+
 	go func() {
 		defer close(doneC)
 		defer conn.Close()
@@ -778,121 +886,95 @@ func WsUserDataServeSignature(apiKey, secretKey string, keyType string, timeOffs
 				}
 			}
 
-			// Check if this is a subscription response
-			j, err := newJSON(message)
+			event, err := parseWsApiUserDataMessage(message)
 			if err != nil {
 				select {
 				case <-stopC:
-					continue
 				default:
 					errHandler(err)
-					continue
 				}
-			}
-
-			// Skip subscription confirmation messages
-			if j.Get("id").MustString() != "" && j.Get("status").MustInt() == 200 {
 				continue
 			}
-
-			// Some WS API pushes wrap the payload inside an envelope like "event", "result" or "data".
-			// Determine the actual event payload to unmarshal from.
-			payload := message
-			// Try unwrap { event: {...} }
-			if ev, ok := j.CheckGet("event"); ok {
-				if m, mErr := ev.Map(); mErr == nil {
-					if raw, encErr := json.Marshal(m); encErr == nil {
-						payload = raw
-					}
-				}
-			}
-			// Try unwrap { result: {...} }
-			if res, ok := j.CheckGet("result"); ok {
-				if m, mErr := res.Map(); mErr == nil {
-					if raw, encErr := json.Marshal(m); encErr == nil {
-						payload = raw
-					}
-				}
-			}
-			// Try unwrap { data: {...} } (combined-like envelope)
-			if string(payload) == string(message) {
-				if data, ok := j.CheckGet("data"); ok {
-					if m, mErr := data.Map(); mErr == nil {
-						if raw, encErr := json.Marshal(m); encErr == nil {
-							payload = raw
-						}
-					}
-				}
-			}
-
-			// Parse user data event from the resolved payload
-			event := new(WsUserDataEvent)
-			if err = json.Unmarshal(payload, event); err != nil {
-				select {
-				case <-stopC:
-					continue
-				default:
-					errHandler(err)
-					continue
-				}
-			}
-
-			// Determine event type from payload
-			jj, _ := newJSON(payload)
-			evtType := UserDataEventType(jj.Get("e").MustString())
-			// ensure top-level fields are populated even if struct sub-unmarshal doesn't set them
-			event.Event = evtType
-			event.Time = jj.Get("E").MustInt64()
-
-			switch evtType {
-			case UserDataEventTypeOutboundAccountPosition:
-				if err = json.Unmarshal(payload, &event.AccountUpdate); err != nil {
-					select {
-					case <-stopC:
-						continue
-					default:
-						errHandler(err)
-						continue
-					}
-				}
-			case UserDataEventTypeBalanceUpdate:
-				if err = json.Unmarshal(payload, &event.BalanceUpdate); err != nil {
-					select {
-					case <-stopC:
-						continue
-					default:
-						errHandler(err)
-						continue
-					}
-				}
-			case UserDataEventTypeExecutionReport:
-				if err = json.Unmarshal(payload, &event.OrderUpdate); err != nil {
-					select {
-					case <-stopC:
-						continue
-					default:
-						errHandler(err)
-						continue
-					}
-				}
-			case UserDataEventTypeListStatus:
-				if err = json.Unmarshal(payload, &event.OCOUpdate); err != nil {
-					select {
-					case <-stopC:
-						continue
-					default:
-						errHandler(err)
-						continue
-					}
-				}
-			default:
-				// Unknown event; still forward to handler so callers can log/inspect
+			if event == nil {
+				// response to the subscription request
+				continue
 			}
 			handler(event)
 		}
 	}()
 
-	return doneC, stopC, nil
+	return doneC, stopC
+}
+
+// parseWsApiUserDataMessage parses a message received on a WebSocket API user data
+// subscription. It returns a nil event for a successful response to a request, an
+// *common.APIError for a failed one, and the decoded event for a pushed event, which
+// Binance wraps as {"subscriptionId": 0, "event": {...}}.
+func parseWsApiUserDataMessage(message []byte) (*WsUserDataEvent, error) {
+	j, err := newJSON(message)
+	if err != nil {
+		return nil, err
+	}
+
+	// Responses to requests carry the request id and a status.
+	if _, ok := j.CheckGet("id"); ok {
+		if _, hasStatus := j.CheckGet("status"); hasStatus {
+			if j.Get("status").MustInt() == 200 {
+				return nil, nil
+			}
+			return nil, &common.APIError{
+				Code:     j.GetPath("error", "code").MustInt64(),
+				Message:  j.GetPath("error", "msg").MustString(),
+				Response: message,
+			}
+		}
+	}
+
+	// Determine the actual event payload to unmarshal from.
+	payload := message
+	for _, key := range []string{"event", "result", "data"} {
+		if v, ok := j.CheckGet(key); ok {
+			if m, mErr := v.Map(); mErr == nil {
+				if raw, encErr := json.Marshal(m); encErr == nil {
+					payload = raw
+					break
+				}
+			}
+		}
+	}
+
+	event := new(WsUserDataEvent)
+	if err = json.Unmarshal(payload, event); err != nil {
+		return nil, err
+	}
+
+	jj, err := newJSON(payload)
+	if err != nil {
+		return nil, err
+	}
+	// ensure top-level fields are populated even if struct sub-unmarshal doesn't set them
+	event.Event = UserDataEventType(jj.Get("e").MustString())
+	event.Time = jj.Get("E").MustInt64()
+
+	switch event.Event {
+	case UserDataEventTypeOutboundAccountPosition:
+		err = json.Unmarshal(payload, &event.AccountUpdate)
+	case UserDataEventTypeBalanceUpdate:
+		err = json.Unmarshal(payload, &event.BalanceUpdate)
+	case UserDataEventTypeExecutionReport:
+		err = json.Unmarshal(payload, &event.OrderUpdate)
+	case UserDataEventTypeListStatus:
+		err = json.Unmarshal(payload, &event.OCOUpdate)
+	case UserDataEventTypeExternalLockUpdate:
+		err = json.Unmarshal(payload, &event.ExternalLockUpdate)
+	default:
+		// eventStreamTerminated and unknown events carry no extra payload;
+		// they are still forwarded so callers can react to or log them.
+	}
+	if err != nil {
+		return nil, err
+	}
+	return event, nil
 }
 
 // WsMarketStatHandler handle websocket that push single market statistics for 24hr

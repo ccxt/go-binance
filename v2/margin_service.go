@@ -1043,6 +1043,9 @@ type MaxTransferable struct {
 }
 
 // StartIsolatedMarginUserStreamService create listen key for margin user stream service
+//
+// Deprecated: Binance removed the /sapi/v1/userDataStream listen key endpoints on
+// 2026-02-20. See the Binance margin trading docs for the current user data stream.
 type StartIsolatedMarginUserStreamService struct {
 	c      *Client
 	symbol string
@@ -1077,6 +1080,9 @@ func (s *StartIsolatedMarginUserStreamService) Do(ctx context.Context, opts ...R
 }
 
 // KeepaliveIsolatedMarginUserStreamService updates listen key for isolated margin user data stream
+//
+// Deprecated: Binance removed the /sapi/v1/userDataStream listen key endpoints on
+// 2026-02-20. See the Binance margin trading docs for the current user data stream.
 type KeepaliveIsolatedMarginUserStreamService struct {
 	c         *Client
 	listenKey string
@@ -1110,6 +1116,9 @@ func (s *KeepaliveIsolatedMarginUserStreamService) Do(ctx context.Context, opts 
 }
 
 // CloseIsolatedMarginUserStreamService delete listen key
+//
+// Deprecated: Binance removed the /sapi/v1/userDataStream listen key endpoints on
+// 2026-02-20. See the Binance margin trading docs for the current user data stream.
 type CloseIsolatedMarginUserStreamService struct {
 	c         *Client
 	listenKey string
@@ -1145,6 +1154,9 @@ func (s *CloseIsolatedMarginUserStreamService) Do(ctx context.Context, opts ...R
 }
 
 // StartMarginUserStreamService create listen key for margin user stream service
+//
+// Deprecated: Binance removed the /sapi/v1/userDataStream listen key endpoints on
+// 2026-02-20. See the Binance margin trading docs for the current user data stream.
 type StartMarginUserStreamService struct {
 	c *Client
 }
@@ -1170,6 +1182,9 @@ func (s *StartMarginUserStreamService) Do(ctx context.Context, opts ...RequestOp
 }
 
 // KeepaliveMarginUserStreamService update listen key
+//
+// Deprecated: Binance removed the /sapi/v1/userDataStream listen key endpoints on
+// 2026-02-20. See the Binance margin trading docs for the current user data stream.
 type KeepaliveMarginUserStreamService struct {
 	c         *Client
 	listenKey string
@@ -1194,6 +1209,9 @@ func (s *KeepaliveMarginUserStreamService) Do(ctx context.Context, opts ...Reque
 }
 
 // CloseMarginUserStreamService delete listen key
+//
+// Deprecated: Binance removed the /sapi/v1/userDataStream listen key endpoints on
+// 2026-02-20. See the Binance margin trading docs for the current user data stream.
 type CloseMarginUserStreamService struct {
 	c         *Client
 	listenKey string

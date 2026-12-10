@@ -198,6 +198,8 @@ const (
 	UserDataEventTypeBalanceUpdate           UserDataEventType = "balanceUpdate"
 	UserDataEventTypeExecutionReport         UserDataEventType = "executionReport"
 	UserDataEventTypeListStatus              UserDataEventType = "listStatus"
+	UserDataEventTypeExternalLockUpdate      UserDataEventType = "externalLockUpdate"
+	UserDataEventTypeEventStreamTerminated   UserDataEventType = "eventStreamTerminated"
 
 	MarginTransferTypeToMargin MarginTransferType = 1
 	MarginTransferTypeToMain   MarginTransferType = 2
@@ -771,16 +773,25 @@ func (c *Client) NewListWithdrawsService() *ListWithdrawsService {
 }
 
 // NewStartUserStreamService init starting user stream service
+//
+// Deprecated: Binance removed the spot listen key endpoints on 2026-02-20.
+// Use WsUserDataServeSignature, which subscribes over the WebSocket API instead.
 func (c *Client) NewStartUserStreamService() *StartUserStreamService {
 	return &StartUserStreamService{c: c}
 }
 
 // NewKeepaliveUserStreamService init keep alive user stream service
+//
+// Deprecated: Binance removed the spot listen key endpoints on 2026-02-20.
+// Use WsUserDataServeSignature, which subscribes over the WebSocket API instead.
 func (c *Client) NewKeepaliveUserStreamService() *KeepaliveUserStreamService {
 	return &KeepaliveUserStreamService{c: c}
 }
 
 // NewCloseUserStreamService init closing user stream service
+//
+// Deprecated: Binance removed the spot listen key endpoints on 2026-02-20.
+// Use WsUserDataServeSignature, which subscribes over the WebSocket API instead.
 func (c *Client) NewCloseUserStreamService() *CloseUserStreamService {
 	return &CloseUserStreamService{c: c}
 }
@@ -941,31 +952,49 @@ func (c *Client) NewGetMaxTransferableService() *GetMaxTransferableService {
 }
 
 // NewStartMarginUserStreamService init starting margin user stream service
+//
+// Deprecated: Binance removed the /sapi/v1/userDataStream listen key endpoints on
+// 2026-02-20. See the Binance margin trading docs for the current user data stream.
 func (c *Client) NewStartMarginUserStreamService() *StartMarginUserStreamService {
 	return &StartMarginUserStreamService{c: c}
 }
 
 // NewKeepaliveMarginUserStreamService init keep alive margin user stream service
+//
+// Deprecated: Binance removed the /sapi/v1/userDataStream listen key endpoints on
+// 2026-02-20. See the Binance margin trading docs for the current user data stream.
 func (c *Client) NewKeepaliveMarginUserStreamService() *KeepaliveMarginUserStreamService {
 	return &KeepaliveMarginUserStreamService{c: c}
 }
 
 // NewCloseMarginUserStreamService init closing margin user stream service
+//
+// Deprecated: Binance removed the /sapi/v1/userDataStream listen key endpoints on
+// 2026-02-20. See the Binance margin trading docs for the current user data stream.
 func (c *Client) NewCloseMarginUserStreamService() *CloseMarginUserStreamService {
 	return &CloseMarginUserStreamService{c: c}
 }
 
 // NewStartIsolatedMarginUserStreamService init starting margin user stream service
+//
+// Deprecated: Binance removed the /sapi/v1/userDataStream listen key endpoints on
+// 2026-02-20. See the Binance margin trading docs for the current user data stream.
 func (c *Client) NewStartIsolatedMarginUserStreamService() *StartIsolatedMarginUserStreamService {
 	return &StartIsolatedMarginUserStreamService{c: c}
 }
 
 // NewKeepaliveIsolatedMarginUserStreamService init keep alive margin user stream service
+//
+// Deprecated: Binance removed the /sapi/v1/userDataStream listen key endpoints on
+// 2026-02-20. See the Binance margin trading docs for the current user data stream.
 func (c *Client) NewKeepaliveIsolatedMarginUserStreamService() *KeepaliveIsolatedMarginUserStreamService {
 	return &KeepaliveIsolatedMarginUserStreamService{c: c}
 }
 
 // NewCloseIsolatedMarginUserStreamService init closing margin user stream service
+//
+// Deprecated: Binance removed the /sapi/v1/userDataStream listen key endpoints on
+// 2026-02-20. See the Binance margin trading docs for the current user data stream.
 func (c *Client) NewCloseIsolatedMarginUserStreamService() *CloseIsolatedMarginUserStreamService {
 	return &CloseIsolatedMarginUserStreamService{c: c}
 }
