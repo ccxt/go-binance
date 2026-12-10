@@ -1,0 +1,40 @@
+# go-binance
+
+> go-binance is a Go SDK for the Binance API. It covers Spot, Margin, Wallet/SAPI, USDⓈ-M Futures, COIN-M Futures (Delivery), Options and Portfolio Margin, over REST, websocket streams and the websocket API.
+
+Key facts for using the library:
+
+- The Go module path is `github.com/adshao/go-binance/v2`, although the repository is hosted at https://github.com/ccxt/go-binance. Install with `go get github.com/adshao/go-binance/v2`. All source is under the `v2/` directory.
+- Every REST endpoint is a service: `client.NewXXXService()`, then chained setters for the parameters, then `Do(ctx)`, which returns `(result, error)`.
+- Each market has its own package and client: `binance` (spot, margin, wallet, `/api` and `/sapi`), `futures` (`/fapi`), `delivery` (`/dapi`), `options` (`/eapi`), `portfolio` (`/papi`) and `portfolio_pro`. Types, enums and request options are per package and must not be mixed.
+- Prices and quantities are strings; timestamps are `int64` milliseconds; enums are typed string constants such as `binance.SideTypeBuy`.
+- API errors are returned as `*common.APIError` (`Code`, `Message`); check with `common.IsAPIError(err)`.
+- Websocket streams are package-level functions `WsXXXServe(args..., handler, errHandler)` that return `(doneC, stopC, err)`.
+- Set `binance.UseTestnet = true` (or `futures.UseTestnet`, `delivery.UseTestnet`, `options.UseTestnet`) before creating clients to use the testnet.
+
+## Docs
+
+- [Full LLM reference](https://raw.githubusercontent.com/ccxt/go-binance/master/llms-full.txt): conventions, usage guide and every service with its endpoint, parameters and return type
+- [README](https://raw.githubusercontent.com/ccxt/go-binance/master/README.md): installation, REST and websocket examples, testnet setup and the list of available methods
+- [Go reference](https://pkg.go.dev/github.com/adshao/go-binance/v2): generated API documentation for all packages
+
+## Packages
+
+- [binance](https://pkg.go.dev/github.com/adshao/go-binance/v2): Spot, Margin, Wallet, Sub-accounts, Earn, Convert and other `/api` and `/sapi` endpoints
+- [futures](https://pkg.go.dev/github.com/adshao/go-binance/v2/futures): USDⓈ-M Futures REST, streams and websocket API
+- [delivery](https://pkg.go.dev/github.com/adshao/go-binance/v2/delivery): COIN-M Futures REST and streams
+- [options](https://pkg.go.dev/github.com/adshao/go-binance/v2/options): Options REST and streams
+- [portfolio](https://pkg.go.dev/github.com/adshao/go-binance/v2/portfolio): Portfolio Margin REST and user data stream
+- [portfolio_pro](https://pkg.go.dev/github.com/adshao/go-binance/v2/portfolio_pro): Portfolio Margin Pro BFUSD mint and redeem
+- [common](https://pkg.go.dev/github.com/adshao/go-binance/v2/common): `APIError`, signing (HMAC, RSA, Ed25519) and rate-limit helpers
+
+## Examples
+
+- [Examples directory](https://github.com/ccxt/go-binance/tree/master/examples): runnable programs for tickers, klines, orders, order lists, wallet and websocket watchers
+- [Examples README](https://raw.githubusercontent.com/ccxt/go-binance/master/examples/README.md): how to configure credentials and run the examples
+
+## Optional
+
+- [Binance Spot API docs](https://github.com/binance/binance-spot-api-docs): upstream REST, websocket stream and user data stream specifications
+- [Binance Derivatives docs](https://developers.binance.com/docs/derivatives): upstream Futures, Options and Portfolio Margin specifications
+- [Contributor guide for coding agents](https://raw.githubusercontent.com/ccxt/go-binance/master/CLAUDE.md): repository layout, commands and conventions for adding a service

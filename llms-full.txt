@@ -1,0 +1,1181 @@
+# go-binance
+
+> go-binance is a Go SDK for the Binance API. It covers Spot, Margin, Wallet/SAPI, USDⓈ-M Futures, COIN-M Futures (Delivery), Options and Portfolio Margin, over REST, websocket streams and the websocket API.
+
+This file is the complete LLM reference for the library: how to use it, the conventions it follows, and every public service with its HTTP endpoint, setter (parameter) methods and return type. A short index lives in llms.txt.
+
+- Repository: https://github.com/ccxt/go-binance
+- Go module path: `github.com/adshao/go-binance/v2` (the repository moved to the ccxt organization, the import path did not change)
+- Go reference: https://pkg.go.dev/github.com/adshao/go-binance/v2
+- Source lives in the `v2/` directory; the module requires Go 1.18 or newer.
+
+## Packages
+
+| Import path | Package | Scope | REST base URL |
+| --- | --- | --- | --- |
+| `github.com/adshao/go-binance/v2` | `binance` | Spot, Margin, Wallet, Sub-accounts, Earn, Convert and other `/api` and `/sapi` endpoints | `https://api.binance.com` |
+| `github.com/adshao/go-binance/v2/futures` | `futures` | USDⓈ-M Futures (`/fapi`) | `https://fapi.binance.com` |
+| `github.com/adshao/go-binance/v2/delivery` | `delivery` | COIN-M Futures (`/dapi`) | `https://dapi.binance.com` |
+| `github.com/adshao/go-binance/v2/options` | `options` | Options (`/eapi`) | `https://eapi.binance.com` |
+| `github.com/adshao/go-binance/v2/portfolio` | `portfolio` | Portfolio Margin (`/papi`) | `https://papi.binance.com` |
+| `github.com/adshao/go-binance/v2/portfolio_pro` | `portfolio_pro` | Portfolio Margin Pro (`/sapi/v1/portfolio`) | `https://api.binance.com` |
+| `github.com/adshao/go-binance/v2/common` | `common` | Shared helpers: `APIError`, request signing, key types, rate-limit headers | n/a |
+
+## Core conventions
+
+- **Service pattern.** Each REST endpoint is a service struct. Create it from a client with `client.NewXXXService()`, set parameters with chained setter methods, then call `Do(ctx, opts...)`, which sends the request and returns `(result, error)`.
+
+  ```go
+  client := binance.NewClient(apiKey, secretKey)
+  order, err := client.NewCreateOrderService().
+      Symbol("BNBETH").
+      Side(binance.SideTypeBuy).
+      Type(binance.OrderTypeLimit).
+      TimeInForce(binance.TimeInForceTypeGTC).
+      Quantity("5").
+      Price("0.0030000").
+      Do(context.Background())
+  ```
+
+- **Prices and quantities are strings**, both in requests and in responses, to avoid float precision loss. Timestamps are `int64` milliseconds.
+- **Enums are typed string constants** defined in each package's `client.go` (for example `binance.SideTypeBuy`, `binance.OrderTypeLimit`, `binance.TimeInForceTypeGTC`, `futures.PositionSideTypeLong`). The same name can exist in several packages; use the one from the package of the client you are calling.
+- **Each package has its own `Client`, types and options.** A `futures` service takes `futures.RequestOption` values and returns `futures` types; do not mix types across packages.
+- **Request options** passed to `Do`: `WithRecvWindow(ms)`, `WithHeader(key, value, replace)`, `WithHeaders(header)`, and `WithExtraForm(map)` in `futures`, `portfolio` and `portfolio_pro`.
+- **Errors.** A 4xx or 5xx response is returned as `*common.APIError` with `Code`, `Message` and the raw `Response`. Check with `common.IsAPIError(err)` or a type assertion.
+- **Authentication.** HMAC is the default. Set `client.KeyType` to `common.KeyTypeRsa` or `common.KeyTypeEd25519` and pass the PEM-encoded PKCS#8 private key as the secret to use RSA or Ed25519 keys.
+- **Client fields** that can be set after creation: `BaseURL` (or `SetApiEndpoint(url)`, available on every client except `portfolio_pro`), `HTTPClient`, `UserAgent`, `Debug`, `Logger`, `TimeOffset`. `client.UsedWeight` and `client.OrderCount` hold the rate-limit counters from the last response headers.
+- **Clock skew.** Call `client.NewSetServerTimeService().Do(ctx)` once to store the offset to the server time in `client.TimeOffset`, or set `TimeOffset` directly.
+- **Proxy.** `binance.NewProxiedClient(apiKey, secretKey, proxyUrl)` (also in `futures`, `delivery`, `options`, `portfolio`, `portfolio_pro`) for REST; `SetWsProxyUrl(url)` for websockets.
+- **Testnet and demo.** Set the package-level flag before creating clients or opening websockets: `binance.UseTestnet = true`, `futures.UseTestnet = true`, `delivery.UseTestnet = true`, `options.UseTestnet = true`. `UseDemo` switches to Binance demo trading in the same way. Testnet needs its own API keys. Portfolio Margin has no testnet.
+- **Websocket streams.** Package-level functions named `WsXXXServe(args..., handler, errHandler)` return `(doneC, stopC chan struct{}, err error)`. Send to or close `stopC` to stop the stream; `doneC` is closed when it ends. `WsCombinedXXXServe` variants subscribe to several symbols on one connection. Package variables `WebsocketKeepalive`, `WebsocketTimeout` and `WebsocketPongTimeout` control keepalive.
+- **User data streams.** Get a listen key with `client.NewStartUserStreamService().Do(ctx)`, pass it to `WsUserDataServe`, and refresh it with `NewKeepaliveUserStreamService` (Binance expires listen keys after 60 minutes).
+- **Websocket API** (orders over websocket). Services such as `binance.NewOrderCreateWsService(apiKey, secretKey)` and `futures.NewOrderPlaceWsService(apiKey, secretKey)` hold a persistent connection. `SyncDo(requestID, request)` waits for the response; `Do(requestID, request)` sends without waiting, and responses arrive on `GetReadChannel()` with errors on `GetReadErrorChannel()`.
+
+## Usage guide
+
+The sections below are taken from the project README.
+
+### Installation
+
+```shell
+go get github.com/adshao/go-binance/v2
+```
+
+For v1 API, it has been moved to `v1` branch, please use:
+
+```shell
+go get github.com/adshao/go-binance/v1
+```
+
+### Importing
+
+```golang
+import (
+    // for spot and other interfaces contained in https://binance-docs.github.io/apidocs/spot/en/#change-log
+    "github.com/adshao/go-binance/v2"
+
+    "github.com/adshao/go-binance/v2/futures" // optional package
+    "github.com/adshao/go-binance/v2/delivery" // optional package
+    "github.com/adshao/go-binance/v2/options" // optional package
+)
+```
+
+### Documentation
+
+[![GoDoc](https://godoc.org/github.com/adshao/go-binance?status.svg)](https://godoc.org/github.com/adshao/go-binance)
+
+### REST API
+
+#### Setup
+
+Init client for API services. Get APIKey/SecretKey from your binance account.
+
+```golang
+var (
+    apiKey = "your api key"
+    secretKey = "your secret key"
+)
+client := binance.NewClient(apiKey, secretKey)
+futuresClient := binance.NewFuturesClient(apiKey, secretKey)    // USDT-M Futures
+deliveryClient := binance.NewDeliveryClient(apiKey, secretKey)  // Coin-M Futures
+```
+
+A service instance stands for a REST API endpoint and is initialized by client.NewXXXService function.
+
+Simply call API in chain style. Call Do() in the end to send HTTP request.
+
+Following are some simple examples, please refer to [godoc](https://godoc.org/github.com/adshao/go-binance) for full references.
+
+If you have any questions, please refer to the specific version of the code for specific reference definitions or usage methods
+
+##### Proxy Client
+
+```
+proxyUrl := "http://127.0.0.1:7890" // Please replace it with your exact proxy URL.
+client := binance.NewProxiedClient(apiKey, apiSecret, proxyUrl)
+```
+
+
+#### Create Order
+
+```golang
+order, err := client.NewCreateOrderService().Symbol("BNBETH").
+        Side(binance.SideTypeBuy).Type(binance.OrderTypeLimit).
+        TimeInForce(binance.TimeInForceTypeGTC).Quantity("5").
+        Price("0.0030000").Do(context.Background())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(order)
+
+// Use Test() instead of Do() for testing.
+```
+
+#### Get Order
+
+```golang
+order, err := client.NewGetOrderService().Symbol("BNBETH").
+    OrderID(4432844).Do(context.Background())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(order)
+```
+
+#### Cancel Order
+
+```golang
+_, err := client.NewCancelOrderService().Symbol("BNBETH").
+    OrderID(4432844).Do(context.Background())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+```
+
+#### List Open Orders
+
+```golang
+openOrders, err := client.NewListOpenOrdersService().Symbol("BNBETH").
+    Do(context.Background())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+for _, o := range openOrders {
+    fmt.Println(o)
+}
+```
+
+#### List Orders
+
+```golang
+orders, err := client.NewListOrdersService().Symbol("BNBETH").
+    Do(context.Background())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+for _, o := range orders {
+    fmt.Println(o)
+}
+```
+
+#### List Ticker Prices
+
+```golang
+prices, err := client.NewListPricesService().Do(context.Background())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+for _, p := range prices {
+    fmt.Println(p)
+}
+```
+
+#### Show Depth
+
+```golang
+res, err := client.NewDepthService().Symbol("LTCBTC").
+    Do(context.Background())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(res)
+```
+
+#### List Klines
+
+```golang
+klines, err := client.NewKlinesService().Symbol("LTCBTC").
+    Interval("15m").Do(context.Background())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+for _, k := range klines {
+    fmt.Println(k)
+}
+```
+
+#### List Aggregate Trades
+
+```golang
+trades, err := client.NewAggTradesService().
+    Symbol("LTCBTC").StartTime(1508673256594).EndTime(1508673256595).
+    Do(context.Background())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+for _, t := range trades {
+    fmt.Println(t)
+}
+```
+
+#### Get Account
+
+```golang
+res, err := client.NewGetAccountService().Do(context.Background())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(res)
+```
+
+#### Start User Stream
+
+```golang
+res, err := client.NewStartUserStreamService().Do(context.Background())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(res)
+```
+
+### Websocket
+
+You don't need Client in websocket API. Just call binance.WsXxxServe(args, handler, errHandler).
+
+> For delivery API you can use `delivery.WsXxxServe(args, handler, errHandler)`.
+
+If you want to use a proxy, you can set `HTTPS_PROXY` or `HTTP_PROXY` in the environment variable, or you can call `SetWsProxyUrl` in the target packages within your code. Then you can call other websocket functions. For example:
+```golang
+binance.SetWsProxyUrl("http://127.0.0.1:7890")
+binance.WsDepthServe("LTCBTC", wsDepthHandler, errHandler)
+```
+
+#### Depth
+
+```golang
+wsDepthHandler := func(event *binance.WsDepthEvent) {
+    fmt.Println(event)
+}
+errHandler := func(err error) {
+    fmt.Println(err)
+}
+doneC, stopC, err := binance.WsDepthServe("LTCBTC", wsDepthHandler, errHandler)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+// use stopC to exit
+go func() {
+    time.Sleep(5 * time.Second)
+    stopC <- struct{}{}
+}()
+// remove this if you do not want to be blocked here
+<-doneC
+```
+
+#### Kline
+
+```golang
+wsKlineHandler := func(event *binance.WsKlineEvent) {
+    fmt.Println(event)
+}
+errHandler := func(err error) {
+    fmt.Println(err)
+}
+doneC, _, err := binance.WsKlineServe("LTCBTC", "1m", wsKlineHandler, errHandler)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+<-doneC
+```
+
+#### Aggregate
+
+```golang
+wsAggTradeHandler := func(event *binance.WsAggTradeEvent) {
+    fmt.Println(event)
+}
+errHandler := func(err error) {
+    fmt.Println(err)
+}
+doneC, _, err := binance.WsAggTradeServe("LTCBTC", wsAggTradeHandler, errHandler)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+<-doneC
+```
+
+#### User Data
+
+**⚠️ Deprecated:** The listen key method (`WsUserDataServe`) is deprecated. Use `WsUserDataServeSignature` instead.
+
+**Recommended Method (Websocket API):**
+
+```golang
+import (
+    "fmt"
+    "os"
+    "os/signal"
+    "syscall"
+    "github.com/adshao/go-binance/v2"
+)
+
+// Handler for user data events
+userDataHandler := func(event *binance.WsUserDataEvent) {
+    fmt.Printf("Event: %s, Time: %d\n", event.Event, event.Time)
+    
+    switch event.Event {
+    case binance.UserDataEventTypeOutboundAccountPosition:
+        fmt.Printf("Account Update: %+v\n", event.AccountUpdate)
+    case binance.UserDataEventTypeBalanceUpdate:
+        fmt.Printf("Balance Update: %+v\n", event.BalanceUpdate)
+    case binance.UserDataEventTypeExecutionReport:
+        fmt.Printf("Order Update: %+v\n", event.OrderUpdate)
+    case binance.UserDataEventTypeListStatus:
+        fmt.Printf("OCO Update: %+v\n", event.OCOUpdate)
+    }
+}
+
+errHandler := func(err error) {
+    fmt.Println(err)
+}
+
+// Connect using signature-based authentication (recommended)
+doneC, stopC, err := binance.WsUserDataServeSignature(
+    apiKey,           // Your API key
+    secretKey,        // Your secret key
+    keyType,          // "HMAC", "RSA", or "ED25519" (empty string for HMAC)
+    timeOffset,       // Time offset in milliseconds (usually 0)
+    userDataHandler,  // Event handler
+    errHandler,       // Error handler
+)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+<-doneC
+```
+
+#### Setting Server Time
+
+Your system time may be incorrect and you may use following function to set the time offset based off Binance Server Time:
+
+```golang
+// use the client future for Futures
+client.NewSetServerTimeService().Do(context.Background())
+```
+
+Or you can also overwrite the `TimeOffset` yourself:
+
+```golang
+client.TimeOffset = 123
+```
+
+### Testnet
+
+You can use the testnet by enabling the corresponding flag.
+
+> Note that you can't use your regular API and Secret keys for the testnet. You have to create an account on
+> the testnet websites : [https://testnet.binancefuture.com/](https://testnet.binancefuture.com/) for futures and delivery
+> or [https://testnet.binance.vision/](https://testnet.binance.vision/) for the Spot Test Network.
+
+#### Spot
+
+Use the `binance.UseTestnet` flag before calling the client creation and the websockets methods.
+
+```go
+import (
+    "github.com/adshao/go-binance/v2"
+)
+
+binance.UseTestnet = true
+client := binance.NewClient(apiKey, secretKey)
+```
+
+#### Futures (usd(s)-m futures)
+
+Use the `futures.UseTestnet` flag before calling the client creation and the websockets methods
+
+```go
+import (
+    "github.com/adshao/go-binance/v2/futures"
+)
+
+futures.UseTestnet = true
+BinanceClient = futures.NewClient(ApiKey, SecretKey)
+```
+
+#### Delivery (coin-m futures)
+
+Use the `delivery.UseTestnet` flag before calling the client creation and the websockets methods
+
+```go
+import (
+    "github.com/adshao/go-binance/v2/delivery"
+)
+
+delivery.UseTestnet = true
+BinanceClient = delivery.NewClient(ApiKey, SecretKey)
+```
+
+#### Websocket client
+##### Order place
+##### Async write/read
+```go
+func main() {
+    orderPlaceService, _ := futures.NewOrderPlaceWsService(apiKey, secretKey)
+    
+    ctx, cancel := context.WithCancel(context.Background())
+    
+    c := make(chan os.Signal, 1)
+    signal.Notify(c, os.Interrupt)
+    go func() {
+        select {
+            case <-c:
+            cancel()
+        }
+    }()
+
+    request := futures.NewOrderPlaceWsRequest()
+    request.
+        Symbol("BTCUSDT").
+        Side(futures.SideTypeSell).
+        Type(futures.OrderTypeLimit).
+        Price("68198.00").
+        Quantity("0.002").
+        TimeInForce(futures.TimeInForceTypeGTC)
+
+    // sender
+    go func() {
+        for {
+            select {
+            case <-ctx.Done():
+                return
+            default:
+                err := orderPlaceService.Do("id", request)
+                if err != nil {
+                    return
+                }
+            }
+        }
+    }()
+
+    wg := &sync.WaitGroup{}
+    wg.Add(1)
+    go listenOrderPlaceResponse(ctx, wg, orderPlaceService)
+    wg.Wait()
+
+    log.Println("exit")
+}
+
+func listenOrderPlaceResponse(ctx context.Context, wg *sync.WaitGroup, orderPlaceService *futures.OrderPlaceWsService) {
+    defer wg.Done()
+
+    go func() {
+        for msg := range orderPlaceService.GetReadChannel() {
+            log.Println("order place response", string(msg))
+        }
+    }()
+
+    go func() {
+        for err := range orderPlaceService.GetReadErrorChannel() {
+            log.Println("order place error", err)
+        }
+    }()
+
+    select {
+    case <-ctx.Done():
+        orderPlaceService.ReceiveAllDataBeforeStop(10 * time.Second)
+    }
+}
+```
+##### Sync write/read
+```go
+func main() {
+    orderPlaceService, _ := futures.NewOrderPlaceWsService(apiKey, secretKey)
+
+    id := "some-id"
+    request := futures.NewOrderPlaceWsRequest()
+    request.
+        Symbol("BTCUSDT").
+        Side(futures.SideTypeSell).
+        Type(futures.OrderTypeLimit).
+        Price("68198.00").
+        Quantity("0.002").
+        TimeInForce(futures.TimeInForceTypeGTC)
+
+    response, err := orderPlaceService.SyncDo(id, request)
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    // handle response
+}
+```
+
+
+## API reference
+
+Notation: each entry is the client method that creates the service, followed by the HTTP method and endpoint, the setter methods that take the request parameters, and the type `Do` returns (next to `error`). A service with no setters takes no parameters. Setter names map to the Binance parameter names (for example `Symbol` sets `symbol`, `StartTime` sets `startTime`).
+
+
+### Spot, Margin, Wallet & SAPI: package `binance`
+
+Import `github.com/adshao/go-binance/v2`. Create the client with `binance.NewClient(apiKey, secretKey)`.
+
+
+#### REST services (197)
+
+- `client.NewPingService()` — `GET /api/v3/ping`
+- `client.NewServerTimeService()` — `GET /api/v3/time`. `Do` returns `int64`
+- `client.NewSetServerTimeService()` — syncs `client.TimeOffset` with the server time. `Do` returns `int64`
+- `client.NewDepthService()` — `GET /api/v3/depth`. params: `Symbol`, `Limit`; `Do` returns `*DepthResponse`
+- `client.NewAggTradesService()` — `GET /api/v3/aggTrades`. params: `Symbol`, `FromID`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*AggTrade`
+- `client.NewRecentTradesService()` — `GET /api/v1/trades`. params: `Symbol`, `Limit`; `Do` returns `[]*Trade`
+- `client.NewKlinesService()` — `GET /api/v3/klines`. params: `Symbol`, `Interval`, `Limit`, `StartTime`, `EndTime`, `TimeZone`; `Do` returns `[]*Kline`
+- `client.NewUiKlinesService()` — `GET /api/v3/uiKlines`. params: `Symbol`, `Interval`, `StartTime`, `EndTime`, `TimeZone`, `Limit`; `Do` returns `[]*UiKline`
+- `client.NewListPriceChangeStatsService()` — `GET /api/v3/ticker/24hr`. params: `Symbol`, `Symbols`; `Do` returns `[]*PriceChangeStats`
+- `client.NewListPricesService()` — `GET /api/v3/ticker/price`. params: `Symbol`, `Symbols`; `Do` returns `[]*SymbolPrice`
+- `client.NewTradingDayTickerService()` — `GET /api/v3/ticker/tradingDay`. params: `Symbol`, `Symbols`, `TimeZone`, `TickerType`; `Do` returns `[]*TradingDayTicker`
+- `client.NewListBookTickersService()` — `GET /api/v3/ticker/bookTicker`. params: `Symbol`, `Symbols`; `Do` returns `[]*BookTicker`
+- `client.NewListSymbolTickerService()` — `GET /api/v3/ticker`. params: `Symbol`, `Symbols`, `WindowSize`; `Do` returns `[]*SymbolTicker`
+- `client.NewCreateOrderService()` — `POST /api/v3/order`, `POST /api/v3/order/test`. params: `Symbol`, `Side`, `Type`, `TimeInForce`, `Quantity`, `QuoteOrderQty`, `Price`, `NewClientOrderID`, `StopPrice`, `TrailingDelta`, `IcebergQuantity`, `NewOrderRespType`, `SelfTradePreventionMode`; `Do` returns `*CreateOrderResponse`; `Test` returns only an error
+- `client.NewCreateOCOService()` — `POST /api/v3/order/oco`. params: `Symbol`, `Side`, `Quantity`, `ListClientOrderID`, `LimitClientOrderID`, `Price`, `LimitIcebergQuantity`, `StopClientOrderID`, `StopPrice`, `StopLimitPrice`, `StopIcebergQty`, `StopLimitTimeInForce`, `NewOrderRespType`; `Do` returns `*CreateOCOResponse`
+- `client.NewCancelOCOService()` — `DELETE /api/v3/orderList`. params: `Symbol`, `ListClientOrderID`, `OrderListID`, `NewClientOrderID`; `Do` returns `*CancelOCOResponse`
+- `client.NewGetOrderService()` — `GET /api/v3/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`; `Do` returns `*Order`
+- `client.NewCancelOrderService()` — `DELETE /api/v3/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `NewClientOrderID`; `Do` returns `*CancelOrderResponse`
+- `client.NewCancelReplaceOrderService()` — `POST /api/v3/order/cancelReplace`. params: `Symbol`, `Side`, `Type`, `CancelReplaceMode`, `TimeInForce`, `Quantity`, `QuoteOrderQty`, `Price`, `NewClientOrderID`, `StopPrice`, `TrailingDelta`, `IcebergQuantity`, `NewOrderRespType`, `SelfTradePreventionMode`, `CancelOrderID`, `CancelOrigClientOrderID`, `CancelNewClientOrderID`, `StrategyId`, `StrategyType`; `Do` returns `*CancelReplaceOrderResponse`
+- `client.NewCancelOpenOrdersService()` — `DELETE /api/v3/openOrders`. params: `Symbol`; `Do` returns `*CancelOpenOrdersResponse`
+- `client.NewListOpenOrdersService()` — `GET /api/v3/openOrders`. params: `Symbol`; `Do` returns `[]*Order`
+- `client.NewListOpenOcoService()` — `GET /api/v3/openOrderList`. `Do` returns `[]*Oco`
+- `client.NewListOrdersService()` — `GET /api/v3/allOrders`. params: `Symbol`, `OrderID`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*Order`
+- `client.NewGetAccountService()` — `GET /api/v3/account`. params: `OmitZeroBalances`; `Do` returns `*Account`
+- `client.NewGetCommissionRatesService()` — `GET /api/v3/account/commission`. params: `Symbol`; `Do` returns `*CommissionRatesResponse`
+- `client.NewGetAPIKeyPermission()` — `GET /sapi/v1/account/apiRestrictions`. `Do` returns `*APIKeyPermission`
+- `client.NewSavingFlexibleProductPositionsService()` — `GET /sapi/v1/lending/daily/token/position`. params: `Asset`; `Do` returns `[]*SavingFlexibleProductPosition`
+- `client.NewSavingFixedProjectPositionsService()` — `GET /sapi/v1/lending/project/position/list`. params: `Asset`, `Status`, `ProjectID`; `Do` returns `[]*SavingFixedProjectPosition`
+- `client.NewListSavingsFlexibleProductsService()` — `GET /sapi/v1/lending/daily/product/list`. params: `Status`, `Featured`, `Current`, `Size`; `Do` returns `[]*SavingsFlexibleProduct`
+- `client.NewPurchaseSavingsFlexibleProductService()` — `POST /sapi/v1/lending/daily/purchase`. params: `ProductId`, `Amount`; `Do` returns `uint64`
+- `client.NewRedeemSavingsFlexibleProductService()` — `POST /sapi/v1/lending/daily/redeem`. params: `ProductId`, `Amount`, `Type`
+- `client.NewListSavingsFixedAndActivityProductsService()` — `GET /sapi/v1/lending/project/list`. params: `Asset`, `Type`, `IsSortAsc`, `Status`, `SortBy`, `Current`, `Size`; `Do` returns `[]*SavingsFixedProduct`
+- `client.NewGetAccountSnapshotService()` — `GET /sapi/v1/accountSnapshot`. params: `Type`, `StartTime`, `EndTime`, `Limit`; `Do` returns `*Snapshot`
+- `client.NewListTradesService()` — `GET /api/v3/myTrades`. params: `Symbol`, `StartTime`, `EndTime`, `Limit`, `FromID`, `OrderId`; `Do` returns `[]*TradeV3`
+- `client.NewHistoricalTradesService()` — `GET /api/v3/historicalTrades`. params: `Symbol`, `Limit`, `FromID`; `Do` returns `[]*Trade`
+- `client.NewListDepositsService()` — `GET /sapi/v1/capital/deposit/hisrec`. params: `Coin`, `Status`, `StartTime`, `EndTime`, `Offset`, `Limit`, `TxID`; `Do` returns `[]*Deposit`
+- `client.NewGetDepositAddressService()` — `GET /sapi/v1/capital/deposit/address`. params: `Coin`, `Network`; `Do` returns `*GetDepositAddressResponse`
+- `client.NewCreateWithdrawService()` — `POST /sapi/v1/capital/withdraw/apply`. params: `Coin`, `WithdrawOrderID`, `Network`, `Address`, `AddressTag`, `Amount`, `TransactionFeeFlag`, `Name`, `WalletType`; `Do` returns `*CreateWithdrawResponse`
+- `client.NewListWithdrawsService()` — `GET /sapi/v1/capital/withdraw/history`. params: `Coin`, `WithdrawOrderId`, `Status`, `StartTime`, `EndTime`, `Offset`, `Limit`, `IdList`; `Do` returns `[]*Withdraw`
+- `client.NewStartUserStreamService()` — `POST /api/v3/userDataStream`. `Do` returns `string`
+- `client.NewKeepaliveUserStreamService()` — `PUT /api/v3/userDataStream`. params: `ListenKey`
+- `client.NewCloseUserStreamService()` — `DELETE /api/v3/userDataStream`. params: `ListenKey`
+- `client.NewExchangeInfoService()` — `GET /api/v3/exchangeInfo`. params: `Symbol`, `Symbols`, `Permissions`, `ShowPermissionSets`; `Do` returns `*ExchangeInfo`
+- `client.NewRateLimitService()` — `GET /api/v3/rateLimit/order`. `Do` returns `[]*RateLimitFull`
+- `client.NewGetAssetDetailService()` — `GET /sapi/v1/asset/assetDetail`. params: `Asset`; `Do` returns `map[string]AssetDetail`
+- `client.NewWalletBalanceService()` — `GET /sapi/v1/asset/wallet/balance`. params: `QuoteAsset`; `Do` returns `[]*WalletBalance`
+- `client.NewGetFundingAssetService()` — `POST /sapi/v1/asset/get-funding-asset`. params: `Asset`, `NeedBtcValuation`; `Do` returns `[]FundingAsset`
+- `client.NewAveragePriceService()` — `GET /api/v3/avgPrice`. params: `Symbol`; `Do` returns `*AvgPrice`
+- `client.NewMarginTransferService()` — `POST /sapi/v1/margin/transfer`. params: `Asset`, `Amount`, `Type`; `Do` returns `*TransactionResponse`
+- `client.NewMarginLoanService()` — `POST /sapi/v1/margin/loan`. params: `Asset`, `Amount`, `IsIsolated`, `Symbol`; `Do` returns `*TransactionResponse`
+- `client.NewMarginRepayService()` — `POST /sapi/v1/margin/repay`. params: `Asset`, `Amount`, `IsIsolated`, `Symbol`; `Do` returns `*TransactionResponse`
+- `client.NewMarginBorrowRepayService()` — `POST /sapi/v1/margin/borrow-repay`. params: `Asset`, `Amount`, `IsIsolated`, `Symbol`, `Type`; `Do` returns `*TransactionResponse`
+- `client.NewListMarginBorrowRepayService()` — `GET /sapi/v1/margin/borrow-repay`. params: `Asset`, `IsolatedSymbol`, `TxId`, `StartTime`, `EndTime`, `Current`, `Size`, `Type`; `Do` returns `*MarginBorrowRepayResponse`
+- `client.NewCreateMarginOrderService()` — `POST /sapi/v1/margin/order`. params: `Symbol`, `IsIsolated`, `Side`, `Type`, `TimeInForce`, `Quantity`, `QuoteOrderQty`, `Price`, `NewClientOrderID`, `StopPrice`, `IcebergQuantity`, `NewOrderRespType`, `SideEffectType`, `SelfTradePreventionMode`, `AutoRepayAtCancel`; `Do` returns `*CreateOrderResponse`
+- `client.NewCancelMarginOrderService()` — `DELETE /sapi/v1/margin/order`. params: `Symbol`, `IsIsolated`, `OrderID`, `OrigClientOrderID`, `NewClientOrderID`; `Do` returns `*CancelMarginOrderResponse`
+- `client.NewCancelAllMarginOrdersService()` — `DELETE /sapi/v1/margin/openOrders`. params: `Symbol`, `IsIsolated`; `Do` returns `[]*CancelAllMarginOrdersResponse`
+- `client.NewCreateMarginOCOService()` — `POST /sapi/v1/margin/order/oco`. params: `Symbol`, `IsIsolated`, `Side`, `Quantity`, `ListClientOrderID`, `LimitClientOrderID`, `Price`, `LimitIcebergQuantity`, `StopClientOrderID`, `StopPrice`, `StopLimitPrice`, `StopIcebergQty`, `StopLimitTimeInForce`, `NewOrderRespType`, `SideEffectType`; `Do` returns `*CreateMarginOCOResponse`
+- `client.NewCancelMarginOCOService()` — `DELETE /sapi/v1/margin/orderList`. params: `Symbol`, `IsIsolated`, `ListClientOrderID`, `OrderListID`, `NewClientOrderID`; `Do` returns `*CancelMarginOCOResponse`
+- `client.NewGetMarginOrderService()` — `GET /sapi/v1/margin/order`. params: `IsIsolated`, `Symbol`, `OrderID`, `OrigClientOrderID`; `Do` returns `*Order`
+- `client.NewListMarginLoansService()` — `GET /sapi/v1/margin/loan`. params: `Asset`, `TxID`, `StartTime`, `EndTime`, `Current`, `Size`; `Do` returns `*MarginLoanResponse`
+- `client.NewListMarginRepaysService()` — `GET /sapi/v1/margin/repay`. params: `Asset`, `TxID`, `StartTime`, `EndTime`, `Current`, `Size`; `Do` returns `*MarginRepayResponse`
+- `client.NewGetMarginAccountService()` — `GET /sapi/v1/margin/account`. `Do` returns `*MarginAccount`
+- `client.NewGetIsolatedMarginAccountService()` — `GET /sapi/v1/margin/isolated/account`. params: `Symbols`; `Do` returns `*IsolatedMarginAccount`
+- `client.NewIsolatedMarginTransferService()` — `POST /sapi/v1/margin/isolated/transfer`. params: `Symbol`, `Asset`, `TransFrom`, `TransTo`, `Amount`; `Do` returns `*TransactionResponse`
+- `client.NewGetMarginAssetService()` — `GET /sapi/v1/margin/asset`. params: `Asset`; `Do` returns `*MarginAsset`
+- `client.NewGetMarginPairService()` — `GET /sapi/v1/margin/pair`. params: `Symbol`; `Do` returns `*MarginPair`
+- `client.NewGetMarginAllPairsService()` — `GET /sapi/v1/margin/allPairs`. `Do` returns `[]*MarginAllPair`
+- `client.NewGetMarginPriceIndexService()` — `GET /sapi/v1/margin/priceIndex`. params: `Symbol`; `Do` returns `*MarginPriceIndex`
+- `client.NewListMarginOpenOrdersService()` — `GET /sapi/v1/margin/openOrders`. params: `Symbol`, `IsIsolated`; `Do` returns `[]*Order`
+- `client.NewListMarginOrdersService()` — `GET /sapi/v1/margin/allOrders`. params: `Symbol`, `IsIsolated`, `OrderID`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*Order`
+- `client.NewListMarginTradesService()` — `GET /sapi/v1/margin/myTrades`. params: `Symbol`, `IsIsolated`, `StartTime`, `EndTime`, `Limit`, `FromID`; `Do` returns `[]*TradeV3`
+- `client.NewGetMaxBorrowableService()` — `GET /sapi/v1/margin/maxBorrowable`. params: `Asset`, `IsolatedSymbol`; `Do` returns `*MaxBorrowable`
+- `client.NewGetMaxTransferableService()` — `GET /sapi/v1/margin/maxTransferable`. params: `Asset`; `Do` returns `*MaxTransferable`
+- `client.NewStartMarginUserStreamService()` — `POST /sapi/v1/userDataStream`. `Do` returns `string`
+- `client.NewKeepaliveMarginUserStreamService()` — `PUT /sapi/v1/userDataStream`. params: `ListenKey`
+- `client.NewCloseMarginUserStreamService()` — `DELETE /sapi/v1/userDataStream`. params: `ListenKey`
+- `client.NewStartIsolatedMarginUserStreamService()` — `POST /sapi/v1/userDataStream/isolated`. params: `Symbol`; `Do` returns `string`
+- `client.NewKeepaliveIsolatedMarginUserStreamService()` — `PUT /sapi/v1/userDataStream/isolated`. params: `Symbol`, `ListenKey`
+- `client.NewCloseIsolatedMarginUserStreamService()` — `DELETE /sapi/v1/userDataStream/isolated`. params: `ListenKey`, `Symbol`
+- `client.NewMarginInterestHistoryService()` — `GET /sapi/v1/margin/interestHistory`. params: `Asset`, `IsolatedSymbol`, `StartTime`, `EndTime`, `Current`, `Size`; `Do` returns `*MarginInterestHistory`
+- `client.NewMarginInterestRateHistoryService()` — `GET /sapi/v1/margin/interestRateHistory`. params: `Asset`, `VipLevel`, `StartTime`, `EndTime`; `Do` returns `*MarginInterestRateHistory`
+- `client.NewMarginNextHourlyInterestRateService()` — `GET /sapi/v1/margin/next-hourly-interest-rate`. params: `Assets`, `Isolated`; `Do` returns `*MarginNextHourlyInterestRate`
+- `client.NewMarginAvailableInventoryService()` — `GET /sapi/v1/margin/available-inventory`. params: `MarginType`; `Do` returns `*marginAvailableInventory`
+- `client.NewFuturesTransferService()` — `POST /sapi/v1/futures/transfer`. params: `Asset`, `Amount`, `Type`; `Do` returns `*TransactionResponse`
+- `client.NewListFuturesTransferService()` — `GET /sapi/v1/futures/transfer`. params: `Asset`, `StartTime`, `EndTime`, `Current`, `Size`; `Do` returns `*FuturesTransferHistory`
+- `client.NewListDustLogService()` — `GET /sapi/v1/asset/dribblet`. params: `StartTime`, `EndTime`; `Do` returns `*DustResult`
+- `client.NewDustTransferService()` — `POST /sapi/v1/asset/dust`. params: `Asset`; `Do` returns `*DustTransferResponse`
+- `client.NewListDustService()` — `POST /sapi/v1/asset/dust-btc`. `Do` returns `*ListDustResponse`
+- `client.NewTransferToSubAccountService()` — `POST /sapi/v1/sub-account/transfer/subToSub`. params: `ToEmail`, `Asset`, `Amount`; `Do` returns `*TransferToSubAccountResponse`
+- `client.NewSubaccountAssetsService()` — `GET /sapi/v3/sub-account/assets`. params: `Email`; `Do` returns `*SubaccountAssetsResponse`
+- `client.NewSubaccountSpotSummaryService()` — `GET /sapi/v1/sub-account/spotSummary`. params: `Email`, `Page`, `Size`; `Do` returns `*SubaccountSpotSummaryResponse`
+- `client.NewSubaccountDepositAddressService()` — `GET /sapi/v1/capital/deposit/subAddress`. params: `Email`, `Coin`, `Network`; `Do` returns `*SubaccountDepositAddressResponse`
+- `client.NewAssetDividendService()` — `GET /sapi/v1/asset/assetDividend`. params: `Asset`, `Limit`, `StartTime`, `EndTime`; `Do` returns `*DividendResponseWrapper`
+- `client.NewUserUniversalTransferService()` — `POST /sapi/v1/asset/transfer`. params: `Type`, `Asset`, `Amount`, `FromSymbol`, `ToSymbol`; `Do` returns `*CreateUserUniversalTransferResponse`
+- `client.NewGetAllCoinsInfoService()` — `GET /sapi/v1/capital/config/getall`. `Do` returns `[]*CoinInfo`
+- `client.NewGetAllMarginAssetsService()` — `GET /sapi/v1/margin/allAssets`. `Do` returns `[]*MarginAsset`
+- `client.NewFiatDepositWithdrawHistoryService()` — `GET /sapi/v1/fiat/orders`. params: `TransactionType`, `BeginTime`, `EndTime`, `Page`, `Rows`; `Do` returns `*FiatDepositWithdrawHistory`
+- `client.NewFiatPaymentsHistoryService()` — `GET /sapi/v1/fiat/payments`. params: `TransactionType`, `BeginTime`, `EndTime`, `Page`, `Rows`; `Do` returns `*FiatPaymentsHistory`
+- `client.NewPayTradeHistoryService()` — `GET /sapi/v1/pay/transactions`. params: `StartTimestamp`, `EndTimestamp`, `Limit`; `Do` returns `*PayTradeHistory`
+- `client.NewSpotRebateHistoryService()` — `GET /sapi/v1/rebate/taxQuery`. params: `StartTime`, `EndTime`, `Page`; `Do` returns `*SpotRebateHistory`
+- `client.NewConvertTradeHistoryService()` — `GET /sapi/v1/convert/tradeFlow`. params: `StartTime`, `EndTime`, `Limit`; `Do` returns `*ConvertTradeHistory`
+- `client.NewConvertExchangeInfoService()` — `GET /sapi/v1/convert/exchangeInfo`. params: `FromAsset`, `ToAsset`; `Do` returns `[]*ConvertExchangeInfo`
+- `client.NewConvertAssetInfoService()` — `GET /sapi/v1/convert/assetInfo`. `Do` returns `[]*ConvertAssetInfo`
+- `client.NewConvertQuoteService()` — `POST /sapi/v1/convert/getQuote`. params: `FromAsset`, `ToAsset`, `FromAmount`, `ToAmount`, `WalletType`, `ValidTime`; `Do` returns `*ConvertQuote`
+- `client.NewConvertAcceptQuoteService()` — `POST /sapi/v1/convert/acceptQuote`. params: `QuoteId`; `Do` returns `*ConvertAcceptQuote`
+- `client.NewConvertOrderStatusService()` — `GET /sapi/v1/convert/orderStatus`. params: `OrderId`, `QuoteId`; `Do` returns `*ConvertOrderStatus`
+- `client.NewGetIsolatedMarginAllPairsService()` — `GET /sapi/v1/margin/isolated/allPairs`. `Do` returns `[]*IsolatedMarginAllPair`
+- `client.NewInterestHistoryService()` — `GET /sapi/v1/lending/union/interestHistory`. params: `LendingType`, `Asset`, `StartTime`, `EndTime`, `Current`, `Size`; `Do` returns `*InterestHistory`
+- `client.NewTradeFeeService()` — `GET /sapi/v1/asset/tradeFee`. params: `Symbol`; `Do` returns `[]*TradeFeeDetails`
+- `client.NewC2CTradeHistoryService()` — `GET /sapi/v1/c2c/orderMatch/listUserOrderHistory`. params: `TradeType`, `StartTimestamp`, `EndTime`, `Page`, `Rows`; `Do` returns `*C2CTradeHistory`
+- `client.NewStakingProductPositionService()` — `GET /sapi/v1/staking/position`. params: `Product`, `ProductId`, `Asset`, `Current`, `Size`; `Do` returns `*StakingProductPositions`
+- `client.NewStakingHistoryService()` — `GET /sapi/v1/staking/stakingRecord`. params: `Product`, `TransactionType`, `Asset`, `StartTime`, `EndTime`, `Current`, `Size`; `Do` returns `*StakingHistory`
+- `client.NewGetAllLiquidityPoolService()` — `GET /sapi/v1/bswap/pools`. `Do` returns `[]*LiquidityPool`
+- `client.NewGetLiquidityPoolDetailService()` — `GET /sapi/v1/bswap/liquidity`. params: `PoolId`; `Do` returns `[]*LiquidityPoolDetail`
+- `client.NewAddLiquidityPreviewService()` — `GET /sapi/v1/bswap/addLiquidityPreview`. params: `PoolId`, `QuoteAsset`, `QuoteQty`, `OperationType`; `Do` returns `*AddLiquidityPreviewResponse`
+- `client.NewGetSwapQuoteService()` — `GET /sapi/v1/bswap/quote`. params: `QuoteAsset`, `QuoteQty`, `BaseAsset`; `Do` returns `*GetSwapQuoteResponse`
+- `client.NewSwapService()` — `POST /sapi/v1/bswap/swap`. params: `QuoteAsset`, `QuoteQty`, `BaseAsset`; `Do` returns `*SwapResponse`
+- `client.NewAddLiquidityService()` — `POST /sapi/v1/bswap/liquidityAdd`. params: `PoolId`, `QuoteAsset`, `QuoteQty`, `OperationType`; `Do` returns `*AddLiquidityResponse`
+- `client.NewGetUserSwapRecordsService()` — `GET /sapi/v1/bswap/swap`. params: `SwapId`, `StartTime`, `EndTime`, `Status`, `QuoteAsset`, `BaseAsset`, `ResultSize`; `Do` returns `[]*SwapRecord`
+- `client.NewClaimRewardService()` — `POST /sapi/v1/bswap/claimRewards`. params: `RewardType`; `Do` returns `*ClaimRewardResponse`
+- `client.NewRemoveLiquidityService()` — `POST /sapi/v1/bswap/liquidityRemove`. params: `PoolId`, `ShareAmount`, `AddAesst`, `OperationType`; `Do` returns `*RemoveLiquidityResponse`
+- `client.NewQueryClaimedRewardHistoryService()` — `GET /sapi/v1/bswap/claimedHistory`. params: `RewardType`, `PoolId`, `AssetRewards`, `StartTime`, `EndTime`, `ResultSize`; `Do` returns `[]*ClaimedRewardHistory`
+- `client.NewGetBNBBurnService()` — `GET /sapi/v1/bnbBurn`. `Do` returns `*BNBBurn`
+- `client.NewToggleBNBBurnService()` — `POST /sapi/v1/bnbBurn`. params: `SpotBNBBurn`, `InterestBNBBurn`; `Do` returns `*BNBBurn`
+- `client.NewInternalUniversalTransferService()` — `POST /sapi/v1/sub-account/universalTransfer`. params: `FromEmail`, `ToEmail`, `FromAccountType`, `ToAccountType`, `Symbol`, `Asset`, `Amount`, `ClientTranId`; `Do` returns `*InternalUniversalTransferResponse`
+- `client.NewInternalUniversalTransferHistoryService()` — `GET /sapi/v1/sub-account/universalTransfer`. params: `FromEmail`, `ToEmail`, `StartTime`, `EndTime`, `Page`, `Limit`, `ClientTranId`; `Do` returns `InternalUniversalTransferHistoryResponse`
+- `client.NewSubAccountListService()` — `GET /sapi/v1/sub-account/list`. params: `Email`, `IsFreeze`, `Page`, `Limit`; `Do` returns `*SubAccountList`
+- `client.NewGetUserAsset()` — `POST /sapi/v3/asset/getUserAsset`. params: `Asset`, `NeedBtcValuation`; `Do` returns `[]UserAssetRecord`
+- `client.NewManagedSubAccountDepositService()` — `POST /sapi/v1/managed-subaccount/deposit`. params: `ToEmail`, `Asset`, `Amount`; `Do` returns `*ManagedSubAccountDepositResponse`
+- `client.NewManagedSubAccountWithdrawalService()` — `POST /sapi/v1/managed-subaccount/withdraw`. params: `FromEmail`, `Asset`, `Amount`, `TransferDate`; `Do` returns `*ManagedSubAccountWithdrawalResponse`
+- `client.NewManagedSubAccountAssetsService()` — `GET /sapi/v1/managed-subaccount/asset`. params: `Email`; `Do` returns `[]*ManagedSubAccountAsset`
+- `client.NewSubAccountFuturesAccountService()` — `GET /sapi/v1/sub-account/futures/account`. params: `Email`; `Do` returns `*SubAccountFuturesAccount`
+- `client.NewSubAccountFuturesSummaryV1Service()` — `GET /sapi/v1/sub-account/futures/accountSummary`. `Do` returns `*SubAccountFuturesSummaryV1`
+- `client.NewSubAccountFuturesTransferV1Service()` — `POST /sapi/v1/sub-account/futures/transfer`. params: `Email`, `Asset`, `Amount`, `TransferType`; `Do` returns `*SubAccountFuturesTransferResponse`
+- `client.NewSubAccountTransferHistoryService()` — `GET /sapi/v1/sub-account/transfer/subUserHistory`. params: `Asset`, `TransferType`, `StartTime`, `EndTime`, `Limit`, `ReturnFailHistory`; `Do` returns `[]*SubAccountTransferHistory`
+- `client.NewListUserUniversalTransferService()` — `GET /sapi/v1/asset/transfer`. params: `Type`, `StartTime`, `EndTime`, `Current`, `Size`, `FromSymbol`, `ToSymbol`; `Do` returns `*UserUniversalTransferResponse`
+- `client.NewCreateVirtualSubAccountService()` — `POST /sapi/v1/sub-account/virtualSubAccount`. params: `SubAccountString`, `RecvWindow`; `Do` returns `*CreateVirtualSubAccountResponse`
+- `client.NewSubAccountSpotTransferHistoryService()` — `GET /sapi/v1/sub-account/sub/transfer/history`. params: `FromEmail`, `ToEmail`, `StartTime`, `EndTime`, `Page`, `Limit`, `RecvWindow`; `Do` returns `[]*SubAccountSpotTransfer`
+- `client.NewSubAccountFuturesTransferHistoryService()` — `GET /sapi/v1/sub-account/futures/internalTransfer`. params: `Email`, `FuturesType`, `StartTime`, `EndTime`, `Page`, `Limit`, `RecvWindow`; `Do` returns `*SubAccountFuturesTransferHistoryResponse`
+- `client.NewSubAccountDepositRecordService()` — `GET /sapi/v1/capital/deposit/subHisrec`. params: `Email`, `Coin`, `Status`, `StartTime`, `EndTime`, `Limit`, `Offset`, `TxId`, `RecvWindow`; `Do` returns `[]*SubAccountDepositRecord`
+- `client.NewSubAccountMarginFuturesStatusService()` — `GET /sapi/v1/sub-account/status`. params: `Email`, `RecvWindow`; `Do` returns `[]*SubAccountMarginFuturesStatus`
+- `client.NewSubAccountMarginEnableService()` — `POST /sapi/v1/sub-account/margin/enable`. params: `Email`, `RecvWindow`; `Do` returns `*SubAccountMarginEnableResponse`
+- `client.NewSubAccountMarginAccountInfoService()` — `GET /sapi/v1/sub-account/margin/account`. params: `Email`, `RecvWindow`; `Do` returns `*SubAccountMarginAccountInfo`
+- `client.NewSubAccountMarginAccountSummaryService()` — `GET /sapi/v1/sub-account/margin/accountSummary`. params: `RecvWindow`; `Do` returns `*SubAccountMarginAccountSummary`
+- `client.NewSubAccountFuturesEnableService()` — `POST /sapi/v1/sub-account/futures/enable`. params: `Email`, `RecvWindow`; `Do` returns `*SubAccountFuturesEnableResponse`
+- `client.NewSubAccountFuturesAccountSummaryService()` — `GET /sapi/v2/sub-account/futures/accountSummary`. params: `FuturesType`, `Page`, `Limit`, `RecvWindow`; `Do` returns `*SubAccountFuturesAccountSummaryServiceResponse`
+- `client.NewSubAccountFuturesPositionsService()` — `GET /sapi/v2/sub-account/futures/positionRisk`. params: `Email`, `FuturesType`, `RecvWindow`; `Do` returns `*SubAccountFuturesPositionsServiceResponse`
+- `client.NewSubAccountMarginTransferService()` — `POST /sapi/v1/sub-account/margin/transfer`. params: `Email`, `Asset`, `Amount`, `TransferType`, `RecvWindow`; `Do` returns `*SubAccountMarginTransferResponse`
+- `client.NewSubAccountTransferSubToMasterService()` — `POST /sapi/v1/sub-account/transfer/subToMaster`. params: `Asset`, `Amount`, `RecvWindow`; `Do` returns `*SubAccountTransferSubToMasterResponse`
+- `client.NewSubAccountUniversalTransferService()` — `POST /sapi/v1/sub-account/universalTransfer`. params: `FromEmail`, `ToEmail`, `FromAccountType`, `ToAccountType`, `ClientTranId`, `Symbol`, `Asset`, `Amount`, `RecvWindow`; `Do` returns `*SubAccountUniversalTransferResponse`
+- `client.NewSubAccUniversalTransferHistoryService()` — `GET /sapi/v1/sub-account/universalTransfer`. params: `FromEmail`, `ToEmail`, `ClientTranId`, `StartTime`, `EndTime`, `Page`, `Limit`, `RecvWindow`; `Do` returns `*SubAccountUniversalTransferHistoryServiceResponse`
+- `client.NewSubAccountBlvtEnableService()` — `POST /sapi/v1/sub-account/blvt/enable`. params: `Email`, `EnableBlvt`, `RecvWindow`; `Do` returns `*SubAccountBlvtEnableServiceResponse`
+- `client.NewSubAccountApiIpRestrictionService()` — `GET /sapi/v1/sub-account/subAccountApi/ipRestriction`. params: `Email`, `SubAccountApiKey`, `RecvWindow`; `Do` returns `*SubAccountApiIpRestrictServiceResponse`
+- `client.NewSubAccountApiDeleteIpRestrictionService()` — `DELETE /sapi/v1/sub-account/subAccountApi/ipRestriction/ipList`. params: `Email`, `SubAccountApiKey`, `IpAddress`, `RecvWindow`; `Do` returns `*SubAccountApiDeleteIpRestrictServiceResponse`
+- `client.NewSubAccountApiAddIpRestrictionService()` — `POST /sapi/v1/sub-account/subAccountApi/ipRestriction`. params: `Email`, `SubAccountApiKey`, `Status`, `IpAddress`, `RecvWindow`; `Do` returns `*SubAccountApiAddIpRestrictServiceResponse`
+- `client.NewManagedSubAccountWithdrawService()` — `POST /sapi/v1/managed-subaccount/withdraw`. params: `FromEmail`, `Asset`, `Amount`, `TransferDate`, `RecvWindow`; `Do` returns `*ManagedSubAccountWithdrawServiceResponse`
+- `client.NewManagedSubAccountSnapshotService()` — `GET /sapi/v1/managed-subaccount/accountSnapshot`. params: `Email`, `AccType`, `StartTime`, `EndTime`, `Limit`, `RecvWindow`; `Do` returns `*ManagedSubAccountSnapshotServiceResponse`
+- `client.NewManagedSubAccountQueryTransferLogForInvestorService()` — `GET /sapi/v1/managed-subaccount/queryTransLogForInvestor`. params: `Email`, `StartTime`, `EndTime`, `Page`, `Limit`, `Transfers`, `TransferFunctionAccountType`; `Do` returns `*ManagedSubAccountQueryTransferLogForInvestorServiceResponse`
+- `client.NewManagedSubAccountQueryTransferLogForTradeParentService()` — `GET /sapi/v1/managed-subaccount/queryTransLogForTradeParent`. params: `Email`, `StartTime`, `EndTime`, `Page`, `Limit`, `Transfers`, `TransferFunctionAccountType`; `Do` returns `*ManagedSubAccountQueryTransferLogForTradeParentServiceResponse`
+- `client.NewManagedSubAccountQueryFuturesAssetService()` — `GET /sapi/v1/managed-subaccount/fetch-future-asset`. params: `Email`; `Do` returns `*ManagedSubAccountQueryFuturesAssetServiceResponse`
+- `client.NewManagedSubAccountQueryMarginAssetService()` — `GET /sapi/v1/managed-subaccount/marginAsset`. params: `Email`; `Do` returns `*ManagedSubAccountQueryMarginAssetServiceResponse`
+- `client.NewSubAccountAssetService()` — `GET /sapi/v4/sub-account/assets`. params: `Email`, `RecvWindow`; `Do` returns `*SubAccountAssetServiceResponse`
+- `client.NewManagedSubAccountInfoService()` — `GET /sapi/v1/managed-subaccount/info`. params: `Email`, `Page`, `Limit`, `RecvWindow`; `Do` returns `*ManagedSubAccountInfoServiceResponse`
+- `client.NewManagedSubAccountDepositAddressService()` — `GET /sapi/v1/managed-subaccount/deposit/address`. params: `Email`, `Coin`, `Network`, `RecvWindow`; `Do` returns `*ManagedSubAccountDepositAddressServiceResponse`
+- `client.NewSubAccountOptionsEnableService()` — `POST /sapi/v1/sub-account/eoptions/enable`. params: `Email`, `RecvWindow`; `Do` returns `*SubAccountOptionsEnableServiceResponse`
+- `client.NewManagedSubAccountQueryTransferLogService()` — `GET /sapi/v1/managed-subaccount/query-trans-log`. params: `StartTime`, `EndTime`, `Page`, `Limit`, `Transfers`, `TransferFunctionAccountType`, `RecvWindow`; `Do` returns `*ManagedSubAccountQueryTransferLogServiceResponse`
+- `client.NewSubAccountFuturesInternalTransferService()` — `POST /sapi/v1/sub-account/futures/internalTransfer`. params: `FromEmail`, `ToEmail`, `FuturesType`, `Asset`, `Amount`, `RecvWindow`; `Do` returns `*SubAccountFuturesInternalTransferResponse`
+- `client.NewSubAccountTransactionStatisticsService()` — `GET /sapi/v1/sub-account/transaction-statistics`. params: `Email`, `RecvWindow`; `Do` returns `*SubAccountTransactionStatisticServiceResponse`
+- `client.NewSubAccountFuturesAccountV2Service()` — `GET /sapi/v2/sub-account/futures/account`. params: `Email`, `FuturesType`, `RecvWindow`; `Do` returns `*SubAccountFuturesAccountV2ServiceResponse`
+- `client.NewFuturesOrderBookHistoryService()` — `GET /sapi/v1/futures/histDataLink`. params: `Symbol`, `DataType`, `StartTime`, `EndTime`; `Do` returns `*FuturesOrderBookHistory`
+- `client.NewCreateFuturesAlgoVpOrderService()` — `POST /sapi/v1/algo/futures/newOrderVp`. params: `Symbol`, `Side`, `PositionSide`, `Quantity`, `Urgency`, `ClientAlgoId`, `ReduceOnly`, `LimitPrice`; `Do` returns `*CreateFuturesAlgoOrderResponse`
+- `client.NewCreateFuturesAlgoTwapOrderService()` — `POST /sapi/v1/algo/futures/newOrderTwap`. params: `Symbol`, `Side`, `PositionSide`, `Quantity`, `Duration`, `ClientAlgoId`, `ReduceOnly`, `LimitPrice`; `Do` returns `*CreateFuturesAlgoOrderResponse`
+- `client.NewListOpenFuturesAlgoOrdersService()` — `GET /sapi/v1/algo/futures/openOrders`. `Do` returns `*ListOpenFuturesAlgoOrdersResponse`
+- `client.NewListHistoryFuturesAlgoOrdersService()` — `GET /sapi/v1/algo/futures/historicalOrders`. params: `Symbol`, `Side`, `StartTime`, `EndTime`, `Page`, `PageSize`; `Do` returns `*ListHistoryFuturesAlgoOrdersResponse`
+- `client.NewCancelFuturesAlgoOrderService()` — `DELETE /sapi/v1/algo/futures/order`. params: `AlgoId`; `Do` returns `*CancelFuturesAlgoOrderResponse`
+- `client.NewGetFuturesAlgoSubOrdersService()` — `GET /sapi/v1/algo/futures/subOrders`. params: `AlgoId`, `Page`, `PageSize`; `Do` returns `*GetFuturesAlgoSubOrdersResponse`
+- `client.NewSimpleEarnService().GetAccount()` — `GET /sapi/v1/simple-earn/account`. `Do` returns `*SimpleEarnAccount`
+- `client.NewSimpleEarnService().FlexibleService().ListProduct()` — `GET /sapi/v1/simple-earn/flexible/list`. params: `Asset`, `Current`, `Size`; `Do` returns `*SimpleEarnFlexibleProductResp`
+- `client.NewSimpleEarnService().FlexibleService().GetPosition()` — `GET /sapi/v1/simple-earn/flexible/position`. params: `Asset`, `ProductId`, `Current`, `Size`; `Do` returns `*SimpleEarnFlexiblePositionResp`
+- `client.NewSimpleEarnService().FlexibleService().GetLeftQuote()` — `GET /sapi/v1/simple-earn/flexible/personalLeftQuota`. params: `ProductId`; `Do` returns `*SimpleEarnFlexiblePersonalLeftQuotaResp`
+- `client.NewSimpleEarnService().FlexibleService().Subscribe()` — `POST /sapi/v1/simple-earn/flexible/subscribe`. params: `ProductId`, `Amount`, `AutoSubscribe`, `SourceAccount`; `Do` returns `*SimpleEarnSubscribeFlexibleProductResp`
+- `client.NewSimpleEarnService().FlexibleService().Redeem()` — `POST /sapi/v1/simple-earn/flexible/redeem`. params: `ProductId`, `RedeemAll`, `Amount`, `DestAccount`; `Do` returns `*SimpleEarnRedeemFlexibleProductResp`
+- `client.NewSimpleEarnService().FlexibleService().SetAutoSubscribe()` — `POST /sapi/v1/simple-earn/flexible/setAutoSubscribe`. params: `ProductId`, `AutoSubscribe`; `Do` returns `*SimpleEarnSetAutoSubscribeFlexibleProductResp`
+- `client.NewSimpleEarnService().FlexibleService().PreviewSubscribe()` — `GET /sapi/v1/simple-earn/flexible/subscriptionPreview`. params: `ProductId`, `Amount`; `Do` returns `*SimpleEarnFlexibleSubscriptionPreviewResp`
+- `client.NewSimpleEarnService().LockedService().ListProduct()` — `GET /sapi/v1/simple-earn/locked/list`. params: `Asset`, `Current`, `Size`; `Do` returns `*SimpleEarnLockedProductResp`
+- `client.NewSimpleEarnService().LockedService().GetPosition()` — `GET /sapi/v1/simple-earn/locked/position`. params: `Asset`, `PositionId`, `ProjectId`, `Current`, `Size`; `Do` returns `*SimpleEarnLockedPositionResp`
+- `client.NewSimpleEarnService().LockedService().GetLeftQuote()` — `GET /sapi/v1/simple-earn/locked/personalLeftQuota`. params: `ProjectId`; `Do` returns `*SimpleEarnLockedPersonalLeftQuotaResp`
+- `client.NewSimpleEarnService().LockedService().Subscribe()` — `POST /sapi/v1/simple-earn/locked/subscribe`. params: `ProjectId`, `Amount`, `AutoSubscribe`, `SourceAccount`, `RedeemTo`; `Do` returns `*SimpleEarnSubscribeLockedProductResp`
+- `client.NewSimpleEarnService().LockedService().Redeem()` — `POST /sapi/v1/simple-earn/locked/redeem`. params: `PositionId`; `Do` returns `*SimpleEarnRedeemLockedProductResp`
+- `client.NewSimpleEarnService().LockedService().SetAutoSubscribe()` — `POST /sapi/v1/simple-earn/locked/setAutoSubscribe`. params: `PositionId`, `AutoSubscribe`; `Do` returns `*SimpleEarnSetAutoSubscribeLockedProductResp`
+- `client.NewSimpleEarnService().LockedService().PreviewSubscribe()` — `GET /sapi/v1/simple-earn/locked/subscriptionPreview`. params: `ProjectId`, `Amount`, `AutoSubscribe`; `Do` returns `*SimpleEarnLockedSubscriptionPreviewResp`
+- `client.NewSimpleEarnService().LockedService().SetRedeemOption()` — `POST /sapi/v1/simple-earn/locked/setRedeemOption`. params: `PositionId`, `RedeemTo`; `Do` returns `*SimpleEarnSetRedeemOptionResp`
+- `client.NewDualInvestmentService().ListProductService()` — `GET /sapi/v1/dci/product/list`. params: `OptionType`, `ExercisedCoin`, `InvestCoin`, `PageSize`, `PageIndex`; `Do` returns `*DualInvestmentProductListResponse`
+- `client.NewDualInvestmentService().ListPositionService()` — `GET /sapi/v1/dci/product/positions`. params: `Status`, `PageSize`, `PageIndex`; `Do` returns `*ListDualInvestmentPositionResponse`
+- `client.NewDualInvestmentService().GetAccountService()` — `GET /sapi/v1/dci/product/accounts`. `Do` returns `*GetDualInvestmentAccountsResp`
+- `client.NewDualInvestmentService().SubscribeService()` — `POST /sapi/v1/dci/product/subscribe`. params: `ID`, `OrderID`, `DepositAmount`, `AutoCompoundPlan`; `Do` returns `*SubscribeDualInvestmentResp`
+- `client.NewDualInvestmentService().EditAutoCompoundStatusService()` — `POST /sapi/v1/dci/product/auto_compound/edit-status`. params: `PositionID`, `AutoCompoundPlan`; `Do` returns `*EditAutoCompoundStatusDualInvestmentResp`
+
+#### Websocket streams (25)
+
+All return `(doneC, stopC chan struct{}, err error)`.
+
+- `binance.WsPartialDepthServe(symbol string, levels string, handler WsPartialDepthHandler, errHandler ErrHandler)` — serve websocket partial depth handler with a symbol, using 1sec updates
+- `binance.WsPartialDepthServe100Ms(symbol string, levels string, handler WsPartialDepthHandler, errHandler ErrHandler)` — serve websocket partial depth handler with a symbol, using 100msec updates
+- `binance.WsCombinedPartialDepthServe(symbolLevels map[string]string, handler WsPartialDepthHandler, errHandler ErrHandler)` — is similar to WsPartialDepthServe, but it for multiple symbols
+- `binance.WsDepthServe(symbol string, handler WsDepthHandler, errHandler ErrHandler)` — serve websocket depth handler with a symbol, using 1sec updates
+- `binance.WsDepthServe100Ms(symbol string, handler WsDepthHandler, errHandler ErrHandler)` — serve websocket depth handler with a symbol, using 100msec updates
+- `binance.WsCombinedDepthServe(symbols []string, handler WsDepthHandler, errHandler ErrHandler)` — is similar to WsDepthServe, but it for multiple symbols
+- `binance.WsCombinedDepthServe100Ms(symbols []string, handler WsDepthHandler, errHandler ErrHandler)`
+- `binance.WsCombinedKlineServe(symbolIntervalPair map[string]string, handler WsKlineHandler, errHandler ErrHandler)` — is similar to WsKlineServe, but it handles multiple symbols with it interval
+- `binance.WsCombinedKlineServeMultiInterval(symbolIntervals map[string][]string, handler WsKlineHandler, errHandler ErrHandler)` — is similar to WsCombinedKlineServe, but it supports multiple intervals per symbol
+- `binance.WsKlineServe(symbol string, interval string, handler WsKlineHandler, errHandler ErrHandler)` — serve websocket kline handler with a symbol and interval like 15m, 30s
+- `binance.WsAggTradeServe(symbol string, handler WsAggTradeHandler, errHandler ErrHandler)` — serve websocket aggregate handler with a symbol
+- `binance.WsCombinedAggTradeServe(symbols []string, handler WsAggTradeHandler, errHandler ErrHandler)` — is similar to WsAggTradeServe, but it handles multiple symbolx
+- `binance.WsTradeServe(symbol string, handler WsTradeHandler, errHandler ErrHandler)` — serve websocket handler with a symbol
+- `binance.WsCombinedTradeServe(symbols []string, handler WsCombinedTradeHandler, errHandler ErrHandler)`
+- `binance.WsUserDataServe(listenKey string, handler WsUserDataHandler, errHandler ErrHandler)` — serve user data handler with listen key Deprecated: Listen key management is deprecated. Use WsUserDataServeSignature instead.
+- `binance.WsUserDataServeSignature(apiKey, secretKey string, keyType string, timeOffset int64, handler WsUserDataHandler, errHandler ErrHandler)` — serves user data handler using signature-based subscription via WebSocket API. This is the recommended method as listen key management has been deprecated by Binance. It connects to the WebSocket API endpoint and subscribes to user data stream using signature authentication.
+- `binance.WsCombinedMarketStatServe(symbols []string, handler WsMarketStatHandler, errHandler ErrHandler)` — is similar to WsMarketStatServe, but it handles multiple symbolx
+- `binance.WsMarketStatServe(symbol string, handler WsMarketStatHandler, errHandler ErrHandler)` — serve websocket that push 24hr statistics for single market every second
+- `binance.WsAllMarketsStatServe(handler WsAllMarketsStatHandler, errHandler ErrHandler)` — serve websocket that push 24hr statistics for all market every second
+- `binance.WsAllMiniMarketsStatServe(handler WsAllMiniMarketsStatServeHandler, errHandler ErrHandler)` — serve websocket that push mini version of 24hr statistics for all market every second
+- `binance.WsBookTickerServe(symbol string, handler WsBookTickerHandler, errHandler ErrHandler)` — serve websocket that pushes updates to the best bid or ask price or quantity in real-time for a specified symbol.
+- `binance.WsCombinedBookTickerServe(symbols []string, handler WsBookTickerHandler, errHandler ErrHandler)` — is similar to WsBookTickerServe, but it is for multiple symbols
+- `binance.WsAllBookTickerServe(handler WsBookTickerHandler, errHandler ErrHandler)` — serve websocket that pushes updates to the best bid or ask price or quantity in real-time for all symbols.
+- `binance.WsApiInitReadWriteConn()` — create and serve connection
+- `binance.WsAnnouncementServe(params WsAnnouncementParam, handler WsAnnouncementHandler, errHandler ErrHandler)` — establishes a WebSocket connection to listen for Binance announcements. See API documentation: https://developers.binance.com/docs/cms/announcement  Parameters:  params - Should be created using client.CreateAnnouncementParam handler - Callback function to handle incoming announcement messages errHandler - Error callback function for connection errors  Returns:  doneC - Channel that closes when the connection terminates stopC - Channel that can be closed to stop the connection err - Any initial connection error
+
+#### Websocket API services (10)
+
+- `OrderCreateWsService` — constructors: `client.NewOrderCreateWsService()`, `binance.NewOrderCreateWsService(apiKey, secretKey string)`; request methods: `Do`, `SyncDo`
+- `OrderListCreateWsService` — constructors: `client.NewOrderListCreateWsService()`, `binance.NewOrderListCreateWsService(apiKey, secretKey string)`; request methods: `Do`, `SyncDo`
+- `OrderListPlaceWsService` — constructors: `client.NewOrderListPlaceWsService()`, `binance.NewOrderListPlaceWsService(apiKey, secretKey string)`; request methods: `Do`, `SyncDo`
+- `OrderListPlaceOtoWsService` — constructors: `client.NewOrderListPlaceOtoWsService()`, `binance.NewOrderListPlaceOtoWsService(apiKey, secretKey string)`; request methods: `Do`, `SyncDo`
+- `OrderListPlaceOtocoWsService` — constructors: `client.NewOrderListPlaceOtocoWsService()`, `binance.NewOrderListPlaceOtocoWsService(apiKey, secretKey string)`; request methods: `Do`, `SyncDo`
+- `OrderListCancelWsService` — constructors: `client.NewOrderListCancelWsService()`, `binance.NewOrderListCancelWsService(apiKey, secretKey string)`; request methods: `Do`, `SyncDo`
+- `SorOrderPlaceWsService` — constructors: `client.NewSorOrderPlaceWsService()`, `binance.NewSorOrderPlaceWsService(apiKey, secretKey string)`; request methods: `Do`, `SyncDo`
+- `SorOrderTestWsService` — constructors: `client.NewSorOrderTestWsService()`, `binance.NewSorOrderTestWsService(apiKey, secretKey string)`; request methods: `Do`, `SyncDo`
+- `AlgoOrderCancelWsService` — constructors: `binance.NewAlgoOrderCancelWsService(apiKey, secretKey string)`; request methods: `Do`, `SyncDo`
+- `AlgoOrderPlaceWsService` — constructors: `binance.NewAlgoOrderPlaceWsService(apiKey, secretKey string)`; request methods: `SyncDo`
+
+Every websocket API service also has `GetReadChannel()`, `GetReadErrorChannel()`, `GetReconnectCount()` and `ReceiveAllDataBeforeStop(timeout)`.
+
+### USDⓈ-M Futures: package `futures`
+
+Import `github.com/adshao/go-binance/v2/futures`. Create the client with `futures.NewClient(apiKey, secretKey)`.
+ The root package also offers `binance.NewFuturesClient(apiKey, secretKey)`.
+
+#### REST services (80)
+
+- `client.NewPingService()` — `GET /fapi/v1/ping`
+- `client.NewServerTimeService()` — `GET /fapi/v1/time`. `Do` returns `int64`
+- `client.NewSetServerTimeService()` — syncs `client.TimeOffset` with the server time. `Do` returns `int64`
+- `client.NewDepthService()` — `GET /fapi/v1/depth`. params: `Symbol`, `Limit`; `Do` returns `*DepthResponse`
+- `client.NewAggTradesService()` — `GET /fapi/v1/aggTrades`. params: `Symbol`, `FromID`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*AggTrade`
+- `client.NewRecentTradesService()` — `GET /fapi/v1/trades`. params: `Symbol`, `Limit`; `Do` returns `[]*Trade`
+- `client.NewKlinesService()` — `GET /fapi/v1/klines`. params: `Symbol`, `Interval`, `Limit`, `StartTime`, `EndTime`; `Do` returns `[]*Kline`
+- `client.NewContinuousKlinesService()` — `GET /fapi/v1/continuousKlines`. params: `Pair`, `ContractType`, `Interval`, `Limit`, `StartTime`, `EndTime`; `Do` returns `[]*ContinuousKline`
+- `client.NewIndexPriceKlinesService()` — `GET /fapi/v1/indexPriceKlines`. params: `Pair`, `Interval`, `Limit`, `StartTime`, `EndTime`; `Do` returns `[]*Kline`
+- `client.NewMarkPriceKlinesService()` — `GET /fapi/v1/markPriceKlines`. params: `Symbol`, `Interval`, `Limit`, `StartTime`, `EndTime`; `Do` returns `[]*Kline`
+- `client.NewListPriceChangeStatsService()` — `GET /fapi/v1/ticker/24hr`. params: `Symbol`; `Do` returns `[]*PriceChangeStats`
+- `client.NewListPricesService()` — `GET /fapi/v2/ticker/price`. params: `Symbol`; `Do` returns `[]*SymbolPrice`
+- `client.NewListBookTickersService()` — `GET /fapi/v1/ticker/bookTicker`. params: `Symbol`; `Do` returns `[]*BookTicker`
+- `client.NewCreateOrderService()` — `POST /fapi/v1/order`. params: `Symbol`, `Side`, `PositionSide`, `Type`, `TimeInForce`, `Quantity`, `ReduceOnly`, `Price`, `PriceMatch`, `NewClientOrderID`, `StopPrice`, `WorkingType`, `ActivationPrice`, `CallbackRate`, `PriceProtect`, `NewOrderResponseType`, `ClosePosition`, `SelfTradePreventionMode`, `GoodTillDate`; `Do` returns `*CreateOrderResponse`
+- `client.NewModifyOrderService()` — `PUT /fapi/v1/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `Side`, `Quantity`, `Price`, `PriceMatch`; `Do` returns `*ModifyOrderResponse`
+- `client.NewCreateBatchOrdersService()` — `POST /fapi/v1/batchOrders`. params: `OrderList`; `Do` returns `*CreateBatchOrdersResponse`
+- `client.NewModifyBatchOrdersService()` — `PUT /fapi/v1/batchOrders`. params: `OrderList`; `Do` returns `*ModifyBatchOrdersResponse`
+- `client.NewGetOrderService()` — `GET /fapi/v1/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`; `Do` returns `*Order`
+- `client.NewCancelOrderService()` — `DELETE /fapi/v1/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`; `Do` returns `*CancelOrderResponse`
+- `client.NewCancelAllOpenOrdersService()` — `DELETE /fapi/v1/allOpenOrders`. params: `Symbol`
+- `client.NewCancelMultipleOrdersService()` — `DELETE /fapi/v1/batchOrders`. params: `Symbol`, `OrderIDList`, `OrigClientOrderIDList`; `Do` returns `[]*CancelOrderResponse`
+- `client.NewGetOpenOrderService()` — `GET /fapi/v1/openOrder`. params: `Symbol`, `OrderID`, `OrigClientOrderID`; `Do` returns `*Order`
+- `client.NewListOpenOrdersService()` — `GET /fapi/v1/openOrders`. params: `Symbol`; `Do` returns `[]*Order`
+- `client.NewListOrdersService()` — `GET /fapi/v1/allOrders`. params: `Symbol`, `OrderID`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*Order`
+- `client.NewGetAccountService()` — `GET /fapi/v2/account`. `Do` returns `*Account`
+- `client.NewGetAccountV3Service()` — `GET /fapi/v3/account`. `Do` returns `*AccountV3`
+- `client.NewGetBalanceService()` — `GET /fapi/v3/balance`. `Do` returns `[]*Balance`
+- `client.NewGetAccountConfigService()` — `GET /fapi/v1/accountConfig`. `Do` returns `*AccountConfig`
+- `client.NewGetSymbolConfigService()` — `GET /fapi/v1/symbolConfig`. params: `Symbol`; `Do` returns `[]*SymbolConfig`
+- `client.NewGetPositionRiskService()` — `GET /fapi/v2/positionRisk`. params: `Symbol`; `Do` returns `[]*PositionRisk`
+- `client.NewGetPositionRiskV3Service()` — `GET /fapi/v3/positionRisk`. params: `Symbol`, `RecvWindow`; `Do` returns `[]*PositionRiskV3`
+- `client.NewGetPositionMarginHistoryService()` — `GET /fapi/v1/positionMargin/history`. params: `Symbol`, `Type`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*PositionMarginHistory`
+- `client.NewGetIncomeHistoryService()` — `GET /fapi/v1/income`. params: `Symbol`, `IncomeType`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*IncomeHistory`
+- `client.NewHistoricalTradesService()` — `GET /fapi/v1/historicalTrades`. params: `Symbol`, `Limit`, `FromID`; `Do` returns `[]*Trade`
+- `client.NewListAccountTradeService()` — `GET /fapi/v1/userTrades`. params: `Symbol`, `OrderID`, `StartTime`, `EndTime`, `FromID`, `Limit`; `Do` returns `[]*AccountTrade`
+- `client.NewStartUserStreamService()` — `POST /fapi/v1/listenKey`. `Do` returns `string`
+- `client.NewKeepaliveUserStreamService()` — `PUT /fapi/v1/listenKey`. params: `ListenKey`
+- `client.NewCloseUserStreamService()` — `DELETE /fapi/v1/listenKey`. params: `ListenKey`
+- `client.NewExchangeInfoService()` — `GET /fapi/v1/exchangeInfo`. `Do` returns `*ExchangeInfo`
+- `client.NewPremiumIndexService()` — `GET /fapi/v1/premiumIndex`. params: `Symbol`; `Do` returns `[]*PremiumIndex`
+- `client.NewPremiumIndexKlinesService()` — `GET /fapi/v1/premiumIndexKlines`. params: `Symbol`, `Interval`, `Limit`, `StartTime`, `EndTime`; `Do` returns `[]*Kline`
+- `client.NewFundingRateService()` — `GET /fapi/v1/fundingRate`. params: `Symbol`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*FundingRate`
+- `client.NewFundingRateInfoService()` — `GET /fapi/v1/fundingInfo`. `Do` returns `[]*FundingRateInfo`
+- `client.NewListUserLiquidationOrdersService()` — `GET /fapi/v1/forceOrders`. params: `Symbol`, `AutoCloseType`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*UserLiquidationOrder`
+- `client.NewListLiquidationOrdersService()` — `GET /fapi/v1/allForceOrders`. params: `Symbol`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*LiquidationOrder`
+- `client.NewChangeLeverageService()` — `POST /fapi/v1/leverage`. params: `Symbol`, `Leverage`; `Do` returns `*SymbolLeverage`
+- `client.NewGetLeverageBracketService()` — `GET /fapi/v1/leverageBracket`. params: `Symbol`; `Do` returns `[]*LeverageBracket`
+- `client.NewChangeMarginTypeService()` — `POST /fapi/v1/marginType`. params: `Symbol`, `MarginType`
+- `client.NewUpdatePositionMarginService()` — `POST /fapi/v1/positionMargin`. params: `Symbol`, `PositionSide`, `Amount`, `Type`
+- `client.NewChangePositionModeService()` — `POST /fapi/v1/positionSide/dual`. params: `DualSide`
+- `client.NewGetPositionModeService()` — `GET /fapi/v1/positionSide/dual`. `Do` returns `*PositionMode`
+- `client.NewChangeMultiAssetModeService()` — `POST /fapi/v1/multiAssetsMargin`. params: `MultiAssetsMargin`
+- `client.NewGetMultiAssetModeService()` — `GET /fapi/v1/multiAssetsMargin`. `Do` returns `*MultiAssetMode`
+- `client.NewGetRebateNewUserService()` — `GET /fapi/v1/apiReferral/ifNewUser`. params: `BrokerageID`, `Type`; `Do` returns `*RebateNewUser`
+- `client.NewCommissionRateService()` — `GET /fapi/v1/commissionRate`. params: `Symbol`; `Do` returns `*CommissionRate`
+- `client.NewGetOpenInterestService()` — `GET /fapi/v1/openInterest`. params: `Symbol`; `Do` returns `*OpenInterest`
+- `client.NewOpenInterestStatisticsService()` — `GET /futures/data/openInterestHist`. params: `Symbol`, `Period`, `Limit`, `StartTime`, `EndTime`; `Do` returns `[]*OpenInterestStatistic`
+- `client.NewLongShortRatioService()` — `GET /futures/data/globalLongShortAccountRatio`. params: `Symbol`, `Period`, `Limit`, `StartTime`, `EndTime`; `Do` returns `[]*LongShortRatio`
+- `client.NewDeliveryPriceService()` — `GET /futures/data/delivery-price`. params: `Pair`; `Do` returns `[]*DeliveryPrice`
+- `client.NewTopLongShortAccountRatioService()` — `GET /futures/data/topLongShortAccountRatio`. params: `Symbol`, `Period`, `Limit`, `StartTime`, `EndTime`; `Do` returns `[]*TopLongShortAccountRatio`
+- `client.NewTopLongShortPositionRatioService()` — `GET /futures/data/topLongShortPositionRatio`. params: `Symbol`, `Period`, `Limit`, `StartTime`, `EndTime`; `Do` returns `[]*TopLongShortPositionRatio`
+- `client.NewTakerLongShortRatioService()` — `GET /futures/data/takerlongshortRatio`. params: `Symbol`, `Period`, `Limit`, `StartTime`, `EndTime`; `Do` returns `[]*TakerLongShortRatio`
+- `client.NewBasisService()` — `GET /futures/data/basis`. params: `Pair`, `ContractType`, `Period`, `Limit`, `StartTime`, `EndTime`; `Do` returns `[]*Basis`
+- `client.NewIndexInfoService()` — `GET /fapi/v1/indexInfo`. params: `Symbol`; `Do` returns `[]*IndexInfo`
+- `client.NewAssetIndexService()` — `GET /fapi/v1/assetIndex`. params: `Symbol`; `Do` returns `[]*AssetIndex`
+- `client.NewConstituentsService()` — `GET /fapi/v1/constituents`. params: `Symbol`; `Do` returns `*ConstituentsServiceRsp`
+- `client.NewLvtKlinesService()` — `GET /futures/v1/lvtKlines`. params: `Symbol`, `Interval`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*LvtKline`
+- `client.NewGetFeeBurnService()` — `GET /fapi/v1/feeBurn`. `Do` returns `*FeeBurn`
+- `client.NewFeeBurnService()` — `POST /fapi/v1/feeBurn`. params: `Enable`, `Disable`
+- `client.NewListConvertExchangeInfoService()` — `GET /fapi/v1/convert/exchangeInfo`. params: `FromAsset`, `ToAsset`; `Do` returns `[]ConvertExchangeInfo`
+- `client.NewCreateConvertQuoteService()` — `POST /fapi/v1/convert/getQuote`. params: `FromAsset`, `ToAsset`, `FromAmount`, `ToAmount`, `ValidTime`; `Do` returns `*ConvertQuote`
+- `client.NewConvertAcceptService()` — `POST /fapi/v1/convert/acceptQuote`. params: `QuoteId`; `Do` returns `*ConvertResult`
+- `client.NewGetConvertStatusService()` — `GET /fapi/v1/convert/orderStatus`. params: `QuoteId`, `OrderId`; `Do` returns `*ConvertStatusResult`
+- `client.NewApiTradingStatusService()` — `GET /fapi/v1/apiTradingStatus`. params: `Symbol`; `Do` returns `*TradingStatusIndicators`
+- `client.NewCreateAlgoOrderService()` — `POST /fapi/v1/algoOrder`. params: `AlgoType`, `Symbol`, `Side`, `Type`, `PositionSide`, `TimeInForce`, `Quantity`, `Price`, `TriggerPrice`, `WorkingType`, `PriceMatch`, `ClosePosition`, `PriceProtect`, `ReduceOnly`, `ActivationPrice`, `ActivatePrice`, `CallbackRate`, `ClientAlgoId`, `SelfTradePreventionMode`, `GoodTillDate`; `Do` returns `*CreateAlgoOrderResp`
+- `client.NewCancelAlgoOrderService()` — `DELETE /fapi/v1/algoOrder`. params: `AlgoID`, `ClientAlgoID`; `Do` returns `*CancelAlgoOrderResp`
+- `client.NewCancelAllAlgoOpenOrdersService()` — `DELETE /fapi/v1/algoOpenOrders`. params: `Symbol`
+- `client.NewGetAlgoOrderService()` — `GET /fapi/v1/algoOrder`. params: `AlgoID`, `ClientAlgoID`; `Do` returns `*GetAlgoOrderResp`
+- `client.NewListOpenAlgoOrdersService()` — `GET /fapi/v1/openAlgoOrders`. params: `AlgoType`, `Symbol`, `AlgoID`; `Do` returns `[]GetAlgoOrderResp`
+- `client.NewListAllAlgoOrdersService()` — `GET /fapi/v1/allAlgoOrders`. params: `Symbol`, `AlgoID`, `StartTime`, `EndTime`, `Page`, `Limit`; `Do` returns `[]GetAlgoOrderResp`
+
+#### Websocket streams (38)
+
+All return `(doneC, stopC chan struct{}, err error)`.
+
+- `futures.WsAggTradeServe(symbol string, handler WsAggTradeHandler, errHandler ErrHandler)` — serve websocket that push trade information that is aggregated for a single taker order.
+- `futures.WsCombinedAggTradeServe(symbols []string, handler WsAggTradeHandler, errHandler ErrHandler)` — is similar to WsAggTradeServe, but it handles multiple symbols
+- `futures.WsMarkPriceServe(symbol string, handler WsMarkPriceHandler, errHandler ErrHandler)` — serve websocket that pushes price and funding rate for a single symbol.
+- `futures.WsMarkPriceServeWithRate(symbol string, rate time.Duration, handler WsMarkPriceHandler, errHandler ErrHandler)` — serve websocket that pushes price and funding rate for a single symbol and rate.
+- `futures.WsCombinedMarkPriceServe(symbols []string, handler WsMarkPriceHandler, errHandler ErrHandler)` — is similar to WsMarkPriceServe, but it handles multiple symbols
+- `futures.WsCombinedMarkPriceServeWithRate(symbolLevels map[string]time.Duration, handler WsMarkPriceHandler, errHandler ErrHandler)` — is similar to WsMarkPriceServeWithRate, but it for multiple symbols
+- `futures.WsAllMarkPriceServe(handler WsAllMarkPriceHandler, errHandler ErrHandler)` — serve websocket that pushes price and funding rate for all symbol.
+- `futures.WsAllMarkPriceServeWithRate(rate time.Duration, handler WsAllMarkPriceHandler, errHandler ErrHandler)` — serve websocket that pushes price and funding rate for all symbol and rate.
+- `futures.WsKlineServe(symbol string, interval string, handler WsKlineHandler, errHandler ErrHandler)` — serve websocket kline handler with a symbol and interval like 15m, 30s
+- `futures.WsCombinedKlineServe(symbolIntervalPair map[string]string, handler WsKlineHandler, errHandler ErrHandler)` — is similar to WsKlineServe, but it handles multiple symbols with it interval
+- `futures.WsCombinedKlineServeMultiInterval(symbolIntervals map[string][]string, handler WsKlineHandler, errHandler ErrHandler)` — is similar to WsCombinedKlineServe, but it supports multiple intervals per symbol
+- `futures.WsContinuousKlineServe(subscribeArgs *WsContinuousKlineSubscribeArgs, handler WsContinuousKlineHandler, errHandler ErrHandler)` — serve websocket continuous kline handler with a pair and contractType and interval like 15m, 30s
+- `futures.WsCombinedContinuousKlineServe(subscribeArgsList []*WsContinuousKlineSubscribeArgs, handler WsContinuousKlineHandler, errHandler ErrHandler)` — is similar to WsContinuousKlineServe, but it handles multiple pairs of different contractType with its interval
+- `futures.WsMiniMarketTickerServe(symbol string, handler WsMiniMarketTickerHandler, errHandler ErrHandler)` — serve websocket that pushes 24hr rolling window mini-ticker statistics for a single symbol.
+- `futures.WsAllMiniMarketTickerServe(handler WsAllMiniMarketTickerHandler, errHandler ErrHandler)` — serve websocket that pushes price and funding rate for all markets.
+- `futures.WsMarketTickerServe(symbol string, handler WsMarketTickerHandler, errHandler ErrHandler)` — serve websocket that pushes 24hr rolling window mini-ticker statistics for a single symbol.
+- `futures.WsAllMarketTickerServe(handler WsAllMarketTickerHandler, errHandler ErrHandler)` — serve websocket that pushes price and funding rate for all markets.
+- `futures.WsBookTickerServe(symbol string, handler WsBookTickerHandler, errHandler ErrHandler)` — serve websocket that pushes updates to the best bid or ask price or quantity in real-time for a specified symbol.
+- `futures.WsCombinedBookTickerServe(symbols []string, handler WsBookTickerHandler, errHandler ErrHandler)`
+- `futures.WsAllBookTickerServe(handler WsBookTickerHandler, errHandler ErrHandler)` — serve websocket that pushes updates to the best bid or ask price or quantity in real-time for all symbols.
+- `futures.WsLiquidationOrderServe(symbol string, handler WsLiquidationOrderHandler, errHandler ErrHandler)` — serve websocket that pushes force liquidation order information for specific symbol.
+- `futures.WsAllLiquidationOrderServe(handler WsLiquidationOrderHandler, errHandler ErrHandler)` — serve websocket that pushes force liquidation order information for all symbols.
+- `futures.WsPartialDepthServe(symbol string, levels int, handler WsDepthHandler, errHandler ErrHandler)` — serve websocket partial depth handler.
+- `futures.WsPartialDepthServeWithRate(symbol string, levels int, rate time.Duration, handler WsDepthHandler, errHandler ErrHandler)` — serve websocket partial depth handler with rate.
+- `futures.WsDiffDepthServe(symbol string, handler WsDepthHandler, errHandler ErrHandler)` — serve websocket diff. depth handler.
+- `futures.WsCombinedDepthServe(symbolLevels map[string]string, handler WsDepthHandler, errHandler ErrHandler)` — is similar to WsPartialDepthServe, but it for multiple symbols
+- `futures.WsCombinedDiffDepthServe(symbols []string, handler WsDepthHandler, errHandler ErrHandler)` — is similar to WsDiffDepthServe, but it for multiple symbols
+- `futures.WsDiffDepthServeWithRate(symbol string, rate time.Duration, handler WsDepthHandler, errHandler ErrHandler)` — serve websocket diff. depth handler with rate.
+- `futures.WsBLVTInfoServe(name string, handler WsBLVTInfoHandler, errHandler ErrHandler)` — serve BLVT info stream
+- `futures.WsBLVTKlineServe(name string, interval string, handler WsBLVTKlineHandler, errHandler ErrHandler)` — serve BLVT kline stream
+- `futures.WsCompositiveIndexServe(symbol string, handler WsCompositeIndexHandler, errHandler ErrHandler)` — serve composite index information for index symbols
+- `futures.WsContractInfoServe(handler WsContractInfoHandler, errHandler ErrHandler)` — serve websocket that pushes contract info updates
+- `futures.WsAssetIndexServe(symbol string, handler WsAssetIndexHandler, errHandler ErrHandler)` — serve websocket that pushes asset index for a single symbol
+- `futures.WsAllAssetIndexServe(handler WsAllAssetIndexHandler, errHandler ErrHandler)` — serve websocket that pushes asset index for all symbols
+- `futures.WsUserDataServe(listenKey string, handler WsUserDataHandler, errHandler ErrHandler)` — serve user data handler with listen key
+- `futures.WsUserDataServeWithEvents(listenKey string, events []string, handler WsUserDataHandler, errHandler ErrHandler)` — serve user data handler with listen key and event filter using the new query-param format: /private/ws?listenKey=<key>&events=EVENT1/EVENT2
+- `futures.WsUserDataServeMultiple(configs []WsPrivateStreamConfig, handler WsUserDataHandler, errHandler ErrHandler)` — serve user data handler with multiple listen keys using the stream mode: /private/stream?listenKey=<key1>&events=EVENT1&listenKey=<key2>&events=EVENT2
+- `futures.WsApiInitReadWriteConn()` — create and serve connection
+
+#### Websocket API services (4)
+
+- `WsAccountService` — constructors: `client.NewWsAccountService(recvWindow ...int64)`, `futures.NewWsAccountService(apiKey, secretKey string, recvWindow ...int64)`; request methods: `GetAccountBalance`, `GetAccountInfo`, `SyncGetAccountBalance`, `SyncGetAccountInfo`
+- `OrderCancelWsService` — constructors: `futures.NewOrderCancelWsService(apiKey, secretKey string)`; request methods: `Do`, `SyncDo`
+- `OrderPlaceWsService` — constructors: `futures.NewOrderPlaceWsService(apiKey, secretKey string)`; request methods: `Do`, `SyncDo`
+- `OrderStatusWsService` — constructors: `futures.NewOrderStatusWsService(apiKey, secretKey string)`; request methods: `Do`, `SyncDo`
+
+Every websocket API service also has `GetReadChannel()`, `GetReadErrorChannel()`, `GetReconnectCount()` and `ReceiveAllDataBeforeStop(timeout)`.
+
+### COIN-M Futures (Delivery): package `delivery`
+
+Import `github.com/adshao/go-binance/v2/delivery`. Create the client with `delivery.NewClient(apiKey, secretKey)`.
+ The root package also offers `binance.NewDeliveryClient(apiKey, secretKey)`.
+
+#### REST services (28)
+
+- `client.NewPingService()` — `GET /dapi/v1/ping`
+- `client.NewServerTimeService()` — `GET /dapi/v1/time`. `Do` returns `int64`
+- `client.NewSetServerTimeService()` — syncs `client.TimeOffset` with the server time. `Do` returns `int64`
+- `client.NewKlinesService()` — `GET /dapi/v1/klines`. params: `Symbol`, `Interval`, `Limit`, `StartTime`, `EndTime`; `Do` returns `[]*Kline`
+- `client.NewListPriceChangeStatsService()` — `GET /dapi/v1/ticker/24hr`. params: `Symbol`, `Pair`; `Do` returns `[]*PriceChangeStats`
+- `client.NewListPricesService()` — `GET /dapi/v1/ticker/price`. params: `Symbol`, `Pair`; `Do` returns `[]*SymbolPrice`
+- `client.NewListBookTickersService()` — `GET /dapi/v1/ticker/bookTicker`. params: `Symbol`, `Pair`; `Do` returns `[]*BookTicker`
+- `client.NewStartUserStreamService()` — `POST /dapi/v1/listenKey`. `Do` returns `string`
+- `client.NewKeepaliveUserStreamService()` — `PUT /dapi/v1/listenKey`. params: `ListenKey`
+- `client.NewCloseUserStreamService()` — `DELETE /dapi/v1/listenKey`. params: `ListenKey`
+- `client.NewExchangeInfoService()` — `GET /dapi/v1/exchangeInfo`. `Do` returns `*ExchangeInfo`
+- `client.NewCreateOrderService()` — `POST /dapi/v1/order`. params: `Symbol`, `Side`, `PositionSide`, `Type`, `TimeInForce`, `Quantity`, `ReduceOnly`, `Price`, `NewClientOrderID`, `StopPrice`, `WorkingType`, `ActivationPrice`, `CallbackRate`, `PriceProtect`, `NewOrderResponseType`, `ClosePosition`; `Do` returns `*CreateOrderResponse`
+- `client.NewGetOrderService()` — `GET /dapi/v1/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`; `Do` returns `*Order`
+- `client.NewCancelOrderService()` — `DELETE /dapi/v1/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`; `Do` returns `*CancelOrderResponse`
+- `client.NewCancelAllOpenOrdersService()` — `DELETE /dapi/v1/allOpenOrders`. params: `Symbol`
+- `client.NewListOpenOrdersService()` — `GET /dapi/v1/openOrders`. params: `Symbol`, `Pair`; `Do` returns `[]*Order`
+- `client.NewListOrdersService()` — `GET /dapi/v1/allOrders`. params: `Symbol`, `Pair`, `OrderID`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*Order`
+- `client.NewListLiquidationOrdersService()` — `GET /dapi/v1/allForceOrders`. params: `Symbol`, `Pair`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*LiquidationOrder`
+- `client.NewGetAccountService()` — `GET /dapi/v1/account`. `Do` returns `*Account`
+- `client.NewGetBalanceService()` — `GET /dapi/v1/balance`. `Do` returns `[]*Balance`
+- `client.NewGetPositionRiskService()` — `GET /dapi/v1/positionRisk`. params: `MarginAsset`, `Pair`; `Do` returns `[]*PositionRisk`
+- `client.NewChangeLeverageService()` — `POST /dapi/v1/leverage`. params: `Symbol`, `Leverage`; `Do` returns `*SymbolLeverage`
+- `client.NewChangeMarginTypeService()` — `POST /dapi/v1/marginType`. params: `Symbol`, `MarginType`
+- `client.NewUpdatePositionMarginService()` — `POST /dapi/v1/positionMargin`. params: `Symbol`, `PositionSide`, `Amount`, `Type`
+- `client.NewChangePositionModeService()` — `POST /dapi/v1/positionSide/dual`. params: `DualSide`
+- `client.NewGetPositionModeService()` — `GET /dapi/v1/positionSide/dual`. `Do` returns `*PositionMode`
+- `client.NewGetFundingInfoService()` — `GET /dapi/v1/fundingInfo`. `Do` returns `[]*FundingInfo`
+- `client.NewFundingRateService()` — `GET /dapi/v1/fundingRate`. params: `Symbol`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*FundingRate`
+
+#### Websocket streams (21)
+
+All return `(doneC, stopC chan struct{}, err error)`.
+
+- `delivery.WsAggTradeServe(symbol string, handler WsAggTradeHandler, errHandler ErrHandler)` — serve websocket that push trade information that is aggregated for a single taker order.
+- `delivery.WsIndexPriceServe(symbol string, handler WsIndexPriceHandler, errHandler ErrHandler)` — serve websocket that pushes index price for a pair.
+- `delivery.WsMarkPriceServe(symbol string, handler WsMarkPriceHandler, errHandler ErrHandler)` — serve websocket that pushes price and funding rate for a single symbol.
+- `delivery.WsPairMarkPriceServe(handler WsPairMarkPriceHandler, errHandler ErrHandler)` — serve websocket that pushes price and funding rate for all symbol.
+- `delivery.WsKlineServe(symbol string, interval string, handler WsKlineHandler, errHandler ErrHandler)` — serve websocket kline handler with a symbol and interval like 15m, 30s
+- `delivery.WsContinuousKlineServe(pair string, contractType string, interval string, handler WsContinuousKlineHandler, errHandler ErrHandler)` — serve websocket kline handler with a pair, a contract type and interval like 15m, 30s
+- `delivery.WsIndexPriceKlineServe(pair string, interval string, handler WsIndexPriceKlineHandler, errHandler ErrHandler)` — serve websocket kline handler with a pair and interval like 15m, 30s
+- `delivery.WsMarkPriceKlineServe(symbol string, interval string, handler WsMarkPriceKlineHandler, errHandler ErrHandler)` — serve websocket kline handler with a symbol and interval like 15m, 30s
+- `delivery.WsMiniMarketTickerServe(symbol string, handler WsMiniMarketTickerHandler, errHandler ErrHandler)` — serve websocket that pushes 24hr rolling window mini-ticker statistics for a single symbol.
+- `delivery.WsAllMiniMarketTickerServe(handler WsAllMiniMarketTickerHandler, errHandler ErrHandler)` — serve websocket that pushes price and funding rate for all markets.
+- `delivery.WsMarketTickerServe(symbol string, handler WsMarketTickerHandler, errHandler ErrHandler)` — serve websocket that pushes 24hr rolling window mini-ticker statistics for a single symbol.
+- `delivery.WsAllMarketTickerServe(handler WsAllMarketTickerHandler, errHandler ErrHandler)` — serve websocket that pushes price and funding rate for all markets.
+- `delivery.WsBookTickerServe(symbol string, handler WsBookTickerHandler, errHandler ErrHandler)` — serve websocket that pushes updates to the best bid or ask price or quantity in real-time for a specified symbol.
+- `delivery.WsAllBookTickerServe(handler WsBookTickerHandler, errHandler ErrHandler)` — serve websocket that pushes updates to the best bid or ask price or quantity in real-time for all symbols.
+- `delivery.WsLiquidationOrderServe(symbol string, handler WsLiquidationOrderHandler, errHandler ErrHandler)` — serve websocket that pushes force liquidation order information for specific symbol.
+- `delivery.WsAllLiquidationOrderServe(handler WsLiquidationOrderHandler, errHandler ErrHandler)` — serve websocket that pushes force liquidation order information for all symbols.
+- `delivery.WsPartialDepthServe(symbol string, levels int, handler WsDepthHandler, errHandler ErrHandler)` — serve websocket partial depth handler.
+- `delivery.WsPartialDepthServeWithRate(symbol string, levels int, rate *time.Duration, handler WsDepthHandler, errHandler ErrHandler)` — serve websocket partial depth handler with rate.
+- `delivery.WsDiffDepthServe(symbol string, handler WsDepthHandler, errHandler ErrHandler)` — serve websocket diff. depth handler.
+- `delivery.WsDiffDepthServeWithRate(symbol string, rate *time.Duration, handler WsDepthHandler, errHandler ErrHandler)` — WsDiffDepthServe serve websocket diff. depth handler with rate.
+- `delivery.WsUserDataServe(listenKey string, handler WsUserDataHandler, errHandler ErrHandler)` — serve user data handler with listen key
+
+### Options: package `options`
+
+Import `github.com/adshao/go-binance/v2/options`. Create the client with `options.NewClient(apiKey, secretKey)`.
+ The root package also offers `binance.NewOptionsClient(apiKey, secretKey)`.
+
+#### REST services (31)
+
+- `client.NewPingService()` — `GET /eapi/v1/ping`
+- `client.NewServerTimeService()` — `GET /eapi/v1/time`. `Do` returns `int64`
+- `client.NewExchangeInfoService()` — `GET /eapi/v1/exchangeInfo`. `Do` returns `*ExchangeInfo`
+- `client.NewDepthService()` — `GET /eapi/v1/depth`. params: `Symbol`, `Limit`; `Do` returns `*DepthResponse`
+- `client.NewTradesService()` — `GET /eapi/v1/trades`. params: `Symbol`, `Limit`; `Do` returns `[]*Trade`
+- `client.NewHistoricalTradesService()` — `GET /eapi/v1/historicalTrades`. params: `Symbol`, `Limit`, `FromID`; `Do` returns `[]*HistoricalTrade`
+- `client.NewKlinesService()` — `GET /eapi/v1/klines`. params: `Symbol`, `Interval`, `Limit`, `StartTime`, `EndTime`; `Do` returns `[]*Kline`
+- `client.NewMarkService()` — `GET /eapi/v1/mark`. params: `Symbol`; `Do` returns `[]*Mark`
+- `client.NewTickerService()` — `GET /eapi/v1/ticker`. params: `Symbol`; `Do` returns `[]*Ticker`
+- `client.NewIndexService()` — `GET /eapi/v1/index`. params: `Underlying`; `Do` returns `*Index`
+- `client.NewExerciseHistoryService()` — `GET /eapi/v1/exerciseHistory`. params: `Underlying`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*ExerciseHistory`
+- `client.NewOpenInterestService()` — `GET /eapi/v1/openInterest`. params: `UnderlyingAsset`, `Expiration`; `Do` returns `[]*OpenInterest`
+- `client.NewAccountService()` — `GET /eapi/v1/account`. `Do` returns `*Account`
+- `client.NewCreateOrderService()` — `POST /eapi/v1/order`. params: `Symbol`, `Side`, `Type`, `TimeInForce`, `Quantity`, `ReduceOnly`, `PostOnly`, `Price`, `ClientOrderId`, `NewOrderResponseType`, `IsMmp`; `Do` returns `*Order`
+- `client.NewCreateBatchOrdersService()` — `POST /eapi/v1/batchOrders`. params: `OrderList`; `Do` returns `[]any`
+- `client.NewGetOrderService()` — `GET /eapi/v1/order`. params: `Symbol`, `OrderId`, `ClientOrderId`; `Do` returns `*Order`
+- `client.NewCancelOrderService()` — `DELETE /eapi/v1/order`. params: `Symbol`, `OrderId`, `ClientOrderId`; `Do` returns `*Order`
+- `client.NewCancelBatchOrdersService()` — `DELETE /eapi/v1/batchOrders`. params: `Symbol`, `OrderIds`, `ClientOrderIds`; `Do` returns `[]any`
+- `client.NewCancelAllOpenOrdersService()` — `DELETE /eapi/v1/allOpenOrders`. params: `Symbol`; `Do` returns `*CancelAllOpenOrdersRsp`
+- `client.NewCancelAllOpenOrdersByUnderlyingService()` — `DELETE /eapi/v1/allOpenOrdersByUnderlying`. params: `Underlying`; `Do` returns `*CancelAllOpenOrdersByUnderlyingRsp`
+- `client.NewListOpenOrdersService()` — `GET /eapi/v1/openOrders`. params: `Symbol`, `OrderId`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*Order`
+- `client.NewHistoryOrdersService()` — `GET /eapi/v1/historyOrders`. params: `Symbol`, `OrderId`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*Order`
+- `client.NewPositionService()` — `GET /eapi/v1/position`. params: `Symbol`; `Do` returns `[]*Position`
+- `client.NewUserTradesService()` — `GET /eapi/v1/userTrades`. params: `Symbol`, `FromId`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*UserTrade`
+- `client.NewExercistRecordService()` — `GET /eapi/v1/exerciseRecord`. params: `Symbol`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*ExerciseRecord`
+- `client.NewBillService()` — `GET /eapi/v1/bill`. params: `Currency`, `RecordId`, `StartTime`, `EndTime`, `Limit`; `Do` returns `[]*Bill`
+- `client.NewIncomeDownloadIdService()` — `GET /eapi/v1/income/asyn`. params: `StartTime`, `EndTime`; `Do` returns `*IncomeDownloadId`
+- `client.NewIncomeDownloadLinkService()` — `GET /eapi/v1/income/id`. params: `DownloadId`; `Do` returns `*IncomeDownloadLink`
+- `client.NewStartUserStreamService()` — `POST /eapi/v1/listenKey`. `Do` returns `string`
+- `client.NewKeepaliveUserStreamService()` — `PUT /eapi/v1/listenKey`. params: `ListenKey`
+- `client.NewCloseUserStreamService()` — `DELETE /eapi/v1/listenKey`. params: `ListenKey`
+
+#### Websocket streams (11)
+
+All return `(doneC, stopC chan struct{}, err error)`.
+
+- `options.WsTradeServe(symbol string, handler WsTradeHandler, errHandler ErrHandler)` — serve websocket that push trade information that is aggregated for a single taker order.
+- `options.WsIndexServe(symbol string, handler WsIndexHandler, errHandler ErrHandler)` — serve websocket that push trade information that is aggregated for a single taker order.
+- `options.WsMarkPriceServe(symbol string, handler WsMarkPriceHandler, errHandler ErrHandler)`
+- `options.WsKlineServe(symbol string, interval string, handler WsKlineHandler, errHandler ErrHandler)`
+- `options.WsTickerServe(symbol string, handler WsTickerHandler, errHandler ErrHandler)`
+- `options.WsTickerWithExpireServe(underlying string, expireDate string, handler WsTickerHandler, errHandler ErrHandler)` — expireDate: for example 220930 underlying: for example ETH
+- `options.WsOpenInterestServe(underlying string, expireDate string, handler WsOpenInterestHandler, errHandler ErrHandler)` — expireDate: for example 220930 underlying: for example ETH
+- `options.WsOptionPairServe(handler WsOptionPairHandler, errHandler ErrHandler)`
+- `options.WsDepthServe(symbol string, levels string, rate *time.Duration, handler WsDepthHandler, errHandler ErrHandler)` — levels: [10, 20, 50, 100, 1000] rate: [100, 500, 100] ms, default 500ms while rate is nil
+- `options.WsCombinedServe(streamName []string, handler map[string]any, errHandler ErrHandler)` — reference: https://binance-docs.github.io/apidocs/voptions/en/#websocket-market-streams  streamName: you should collaborate stream names through official documentation or other function above defined,  the legitimacy of parameters needs to be guaranteed by the caller  handler: a map of handler function, its key needs to correspond to the handler of the incoming streamname,  handler's key should be in ["trade", "index", "markPrice", "kline", "ticker", "openInterest", "option_pair", "depth"]  for example:  WsCombinedServe({"ETH-240927-5500-P@depth10"}, map[string]any{"depth": func(*WsDepthEvent) {}}, func(error){}) WsCombinedServe({"ETH-240927-5500-P@depth10", "ETH-240927-5500-P@kline_1m"}, map[string]any{"depth": func(*WsDepthEvent) {}, "kline": func(*WsKlineEvent){}}, func(error){})  note: the symbol(underlying) of streamName should be upper.
+- `options.WsUserDataServe(listenKey string, handler WsUserDataHandler, errHandler ErrHandler)`
+
+### Portfolio Margin: package `portfolio`
+
+Import `github.com/adshao/go-binance/v2/portfolio`. Create the client with `portfolio.NewClient(apiKey, secretKey)`.
+
+
+#### REST services (107)
+
+- `client.NewPingService()` — `GET /papi/v1/ping`
+- `client.NewGetBalanceService()` — `GET /papi/v1/balance`. params: `Asset`; `Do` returns `[]*Balance`
+- `client.NewGetAccountService()` — `GET /papi/v1/account`. `Do` returns `*Account`
+- `client.NewGetMarginMaxBorrowService()` — `GET /papi/v1/margin/maxBorrowable`. params: `Asset`; `Do` returns `*MaxBorrow`
+- `client.NewGetMarginMaxWithdrawService()` — `GET /papi/v1/margin/maxWithdraw`. params: `Asset`; `Do` returns `*MaxWithdraw`
+- `client.NewGetUMPositionRiskService()` — `GET /papi/v1/um/positionRisk`. params: `Symbol`; `Do` returns `[]*UMPosition`
+- `client.NewGetCMPositionRiskService()` — `GET /papi/v1/cm/positionRisk`. params: `MarginAsset`, `Pair`; `Do` returns `[]*CMPosition`
+- `client.NewChangeUMInitialLeverageService()` — `POST /papi/v1/um/leverage`. params: `Symbol`, `Leverage`; `Do` returns `*UMLeverage`
+- `client.NewChangeCMInitialLeverageService()` — `POST /papi/v1/cm/leverage`. params: `Symbol`, `Leverage`; `Do` returns `*CMLeverage`
+- `client.NewChangeUMPositionModeService()` — `POST /papi/v1/um/positionSide/dual`. params: `DualSidePosition`; `Do` returns `*APIResponse`
+- `client.NewChangeCMPositionModeService()` — `POST /papi/v1/cm/positionSide/dual`. params: `DualSidePosition`; `Do` returns `*APIResponse`
+- `client.NewGetUMPositionModeService()` — `GET /papi/v1/um/positionSide/dual`. `Do` returns `*PositionMode`
+- `client.NewGetCMPositionModeService()` — `GET /papi/v1/cm/positionSide/dual`. `Do` returns `*PositionMode`
+- `client.NewGetUMLeverageBracketService()` — `GET /papi/v1/um/leverageBracket`. params: `Symbol`; `Do` returns `[]*LeverageBracket`
+- `client.NewGetCMLeverageBracketService()` — `GET /papi/v1/cm/leverageBracket`. params: `Symbol`; `Do` returns `[]*CMLeverageBracket`
+- `client.NewGetUMTradingStatusService()` — `GET /papi/v1/um/apiTradingStatus`. params: `Symbol`; `Do` returns `*TradingStatus`
+- `client.NewGetUMCommissionRateService()` — `GET /papi/v1/um/commissionRate`. params: `Symbol`; `Do` returns `*CommissionRate`
+- `client.NewGetCMCommissionRateService()` — `GET /papi/v1/cm/commissionRate`. params: `Symbol`; `Do` returns `*CommissionRate`
+- `client.NewGetMarginLoanService()` — `GET /papi/v1/margin/marginLoan`. params: `Asset`, `TxID`, `StartTime`, `EndTime`, `Current`, `Size`, `Archived`; `Do` returns `*GetMarginLoanResponse`
+- `client.NewGetMarginRepayService()` — `GET /papi/v1/margin/repayLoan`. params: `Asset`, `TxID`, `StartTime`, `EndTime`, `Current`, `Size`, `Archived`; `Do` returns `*GetMarginRepayResponse`
+- `client.NewGetAutoRepayFuturesStatusService()` — `GET /papi/v1/repay-futures-switch`. `Do` returns `*AutoRepayFuturesStatus`
+- `client.NewChangeAutoRepayFuturesStatusService()` — `POST /papi/v1/repay-futures-switch`. params: `AutoRepay`; `Do` returns `*SuccessResponse`
+- `client.NewGetMarginInterestHistoryService()` — `GET /papi/v1/margin/marginInterestHistory`. params: `Asset`, `StartTime`, `EndTime`, `Current`, `Size`, `Archived`; `Do` returns `*MarginInterestHistoryResponse`
+- `client.NewRepayFuturesNegativeBalanceService()` — `POST /papi/v1/repay-futures-negative-balance`. `Do` returns `*SuccessResponse`
+- `client.NewGetNegativeBalanceInterestHistoryService()` — `GET /papi/v1/portfolio/interest-history`. params: `Asset`, `StartTime`, `EndTime`, `Size`; `Do` returns `[]*NegativeBalanceInterest`
+- `client.NewFundAutoCollectionService()` — `POST /papi/v1/auto-collection`. `Do` returns `*SuccessResponse`
+- `client.NewFundCollectionByAssetService()` — `POST /papi/v1/asset-collection`. params: `Asset`; `Do` returns `*SuccessResponse`
+- `client.NewBNBTransferService()` — `POST /papi/v1/bnb-transfer`. params: `Amount`, `TransferSide`; `Do` returns `*BNBTransferResponse`
+- `client.NewGetUMIncomeHistoryService()` — `GET /papi/v1/um/income`. params: `Symbol`, `IncomeType`, `StartTime`, `EndTime`, `Page`, `Limit`; `Do` returns `[]*Income`
+- `client.NewGetCMIncomeHistoryService()` — `GET /papi/v1/cm/income`. params: `Symbol`, `IncomeType`, `StartTime`, `EndTime`, `Page`, `Limit`; `Do` returns `[]*Income`
+- `client.NewGetUMAccountDetailService()` — `GET /papi/v1/um/account`. `Do` returns `*UMAccountDetail`
+- `client.NewGetCMAccountDetailService()` — `GET /papi/v1/cm/account`. `Do` returns `*CMAccountDetail`
+- `client.NewGetUMAccountConfigService()` — `GET /papi/v1/um/accountConfig`. `Do` returns `*UMAccountConfig`
+- `client.NewGetUMSymbolConfigService()` — `GET /papi/v1/um/symbolConfig`. params: `Symbol`; `Do` returns `[]*UMSymbolConfig`
+- `client.NewGetUMAccountDetailV2Service()` — `GET /papi/v2/um/account`. `Do` returns `*UMAccountDetailV2`
+- `client.NewGetUMTradeHistoryDownloadIDService()` — `GET /papi/v1/um/trade/asyn`. params: `StartTime`, `EndTime`, `RecvWindow`; `Do` returns `*UMTradeHistoryDownloadID`
+- `client.NewGetUMTradeDownloadLinkService()` — `GET /papi/v1/um/trade/asyn/id`. params: `DownloadID`, `RecvWindow`; `Do` returns `*UMTradeDownloadLink`
+- `client.NewGetUMOrderHistoryDownloadIDService()` — `GET /papi/v1/um/order/asyn`. params: `StartTime`, `EndTime`, `RecvWindow`; `Do` returns `*UMOrderHistoryDownloadID`
+- `client.NewGetUMOrderDownloadLinkService()` — `GET /papi/v1/um/order/asyn/id`. params: `DownloadID`, `RecvWindow`; `Do` returns `*UMOrderDownloadLink`
+- `client.NewGetUMTransactionHistoryDownloadIDService()` — `GET /papi/v1/um/income/asyn`. params: `StartTime`, `EndTime`, `RecvWindow`; `Do` returns `*UMTransactionHistoryDownloadID`
+- `client.NewGetUMTransactionDownloadLinkService()` — `GET /papi/v1/um/income/asyn/id`. params: `DownloadID`, `RecvWindow`; `Do` returns `*UMTransactionDownloadLink`
+- `client.NewGetRateLimitService()` — `GET /papi/v1/rateLimit/order`. params: `RecvWindow`; `Do` returns `[]*RateLimit`
+- `client.NewGetNegativeBalanceExchangeRecordService()` — `GET /papi/v1/portfolio/negative-balance-exchange-record`. params: `StartTime`, `EndTime`, `RecvWindow`; `Do` returns `*NegativeBalanceExchangeRecord`
+- `client.NewUMOrderService()` — `POST /papi/v1/um/order`. params: `Symbol`, `Side`, `PositionSide`, `Type`, `TimeInForce`, `Quantity`, `ReduceOnly`, `Price`, `NewClientOrderID`, `NewOrderRespType`, `PriceMatch`, `SelfTradePreventionMode`, `GoodTillDate`; `Do` returns `*UMOrder`
+- `client.NewUMConditionalOrderService()` — `POST /papi/v1/um/conditional/order`. params: `Symbol`, `Side`, `PositionSide`, `StrategyType`, `TimeInForce`, `Quantity`, `Price`, `StopPrice`, `ActivationPrice`, `CallbackRate`, `WorkingType`, `PriceProtect`; `Do` returns `*UMConditionalOrder`
+- `client.NewCMOrderService()` — `POST /papi/v1/cm/order`. params: `Symbol`, `Side`, `PositionSide`, `Type`, `TimeInForce`, `Quantity`, `ReduceOnly`, `Price`, `NewClientOrderID`, `NewOrderRespType`; `Do` returns `*CMOrder`
+- `client.NewCMConditionalOrderService()` — `POST /papi/v1/cm/conditional/order`. params: `Symbol`, `Side`, `PositionSide`, `StrategyType`, `TimeInForce`, `Quantity`, `Price`, `StopPrice`, `ActivationPrice`, `CallbackRate`, `WorkingType`, `PriceProtect`, `NewClientStrategyID`; `Do` returns `*CMConditionalOrder`
+- `client.NewMarginOrderService()` — `POST /papi/v1/margin/order`. params: `Symbol`, `Side`, `Type`, `Quantity`, `QuoteOrderQty`, `Price`, `StopPrice`, `NewClientOrderID`, `NewOrderRespType`, `IcebergQty`, `SideEffectType`, `TimeInForce`, `SelfTradePreventionMode`, `AutoRepayAtCancel`; `Do` returns `*MarginOrder`
+- `client.NewMarginLoanService()` — `POST /papi/v1/marginLoan`. params: `Asset`, `Amount`; `Do` returns `*MarginLoanResponse`
+- `client.NewMarginRepayService()` — `POST /papi/v1/repayLoan`. params: `Asset`, `Amount`, `RecvWindow`; `Do` returns `*MarginRepayResponse`
+- `client.NewMarginOCOService()` — `POST /papi/v1/margin/order/oco`. params: `Symbol`, `ListClientOrderID`, `Side`, `Quantity`, `LimitClientOrderID`, `Price`, `LimitIcebergQty`, `StopClientOrderID`, `StopPrice`, `StopLimitPrice`, `StopIcebergQty`, `StopLimitTimeInForce`, `NewOrderRespType`, `SideEffectType`, `RecvWindow`; `Do` returns `*MarginOCOResponse`
+- `client.NewUMCancelOrderService()` — `DELETE /papi/v1/um/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `RecvWindow`; `Do` returns `*UMOrder`
+- `client.NewUMCancelAllOrdersService()` — `DELETE /papi/v1/um/allOpenOrders`. params: `Symbol`, `RecvWindow`; `Do` returns `*UMCancelAllOrdersResponse`
+- `client.NewUMCancelConditionalOrderService()` — `DELETE /papi/v1/um/conditional/order`. params: `Symbol`, `StrategyID`, `NewClientStrategyID`, `RecvWindow`; `Do` returns `*UMCancelConditionalOrderResponse`
+- `client.NewUMCancelAllConditionalOrdersService()` — `DELETE /papi/v1/um/conditional/allOpenOrders`. params: `Symbol`, `RecvWindow`; `Do` returns `*UMCancelAllConditionalOrdersResponse`
+- `client.NewCMCancelOrderService()` — `DELETE /papi/v1/cm/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `RecvWindow`; `Do` returns `*CMCancelOrderResponse`
+- `client.NewCMCancelAllOrdersService()` — `DELETE /papi/v1/cm/allOpenOrders`. params: `Symbol`, `RecvWindow`; `Do` returns `*CMCancelAllOrdersResponse`
+- `client.NewCMCancelConditionalOrderService()` — `DELETE /papi/v1/cm/conditional/order`. params: `Symbol`, `StrategyID`, `NewClientStrategyID`, `RecvWindow`; `Do` returns `*CMCancelConditionalOrderResponse`
+- `client.NewCMCancelAllConditionalOrdersService()` — `DELETE /papi/v1/cm/conditional/allOpenOrders`. params: `Symbol`, `RecvWindow`; `Do` returns `*CMCancelAllConditionalOrdersResponse`
+- `client.NewMarginCancelOrderService()` — `DELETE /papi/v1/margin/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `NewClientOrderID`, `RecvWindow`; `Do` returns `*MarginCancelOrderResponse`
+- `client.NewMarginCancelOCOService()` — `DELETE /papi/v1/margin/orderList`. params: `Symbol`, `OrderListID`, `ListClientOrderID`, `NewClientOrderID`, `RecvWindow`; `Do` returns `*MarginCancelOCOResponse`
+- `client.NewUMModifyOrderService()` — `PUT /papi/v1/um/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `Side`, `Quantity`, `Price`, `PriceMatch`, `RecvWindow`; `Do` returns `*UMModifyOrderResponse`
+- `client.NewMarginCancelAllOrdersService()` — `DELETE /papi/v1/margin/allOpenOrders`. params: `Symbol`, `RecvWindow`; `Do` returns `[]*MarginCancelAllOrdersResponse`
+- `client.NewCMModifyOrderService()` — `PUT /papi/v1/cm/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `Side`, `Quantity`, `Price`, `RecvWindow`; `Do` returns `*CMModifyOrderResponse`
+- `client.NewUMQueryOrderService()` — `GET /papi/v1/um/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `RecvWindow`; `Do` returns `*UMQueryOrderResponse`
+- `client.NewUMAllOrdersService()` — `GET /papi/v1/um/allOrders`. params: `Symbol`, `OrderID`, `StartTime`, `EndTime`, `Limit`, `RecvWindow`; `Do` returns `[]*UMAllOrdersResponse`
+- `client.NewUMOpenOrderService()` — `GET /papi/v1/um/openOrder`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `RecvWindow`; `Do` returns `*UMOpenOrderResponse`
+- `client.NewUMOpenOrdersService()` — `GET /papi/v1/um/openOrders`. params: `Symbol`, `RecvWindow`; `Do` returns `[]*UMOpenOrdersResponse`
+- `client.NewUMAllConditionalOrdersService()` — `GET /papi/v1/um/conditional/allOrders`. params: `Symbol`, `StrategyID`, `StartTime`, `EndTime`, `Limit`, `RecvWindow`; `Do` returns `[]*UMConditionalOrderResponse`
+- `client.NewUMOpenConditionalOrdersService()` — `GET /papi/v1/um/conditional/openOrders`. params: `Symbol`, `RecvWindow`; `Do` returns `[]*UMOpenConditionalOrderResponse`
+- `client.NewUMOpenConditionalOrderService()` — `GET /papi/v1/um/conditional/openOrder`. params: `Symbol`, `StrategyID`, `NewClientStrategyID`, `RecvWindow`; `Do` returns `*UMOpenConditionalOrderResponse`
+- `client.NewUMConditionalOrderHistoryService()` — `GET /papi/v1/um/conditional/orderHistory`. params: `Symbol`, `StrategyID`, `NewClientStrategyID`, `RecvWindow`; `Do` returns `*UMConditionalOrderHistoryResponse`
+- `client.NewCMQueryOrderService()` — `GET /papi/v1/cm/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `RecvWindow`; `Do` returns `*CMQueryOrderResponse`
+- `client.NewCMAllOrdersService()` — `GET /papi/v1/cm/allOrders`. params: `Symbol`, `Pair`, `OrderID`, `StartTime`, `EndTime`, `Limit`, `RecvWindow`; `Do` returns `[]*CMAllOrdersResponse`
+- `client.NewCMOpenOrderService()` — `GET /papi/v1/cm/openOrder`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `RecvWindow`; `Do` returns `*CMOpenOrderResponse`
+- `client.NewCMOpenOrdersService()` — `GET /papi/v1/cm/openOrders`. params: `Symbol`, `Pair`, `RecvWindow`; `Do` returns `[]*CMOpenOrdersResponse`
+- `client.NewCMOpenConditionalOrdersService()` — `GET /papi/v1/cm/conditional/openOrders`. params: `Symbol`, `RecvWindow`; `Do` returns `[]*CMOpenConditionalOrderResponse`
+- `client.NewCMOpenConditionalOrderService()` — `GET /papi/v1/cm/conditional/openOrder`. params: `Symbol`, `StrategyID`, `NewClientStrategyID`, `RecvWindow`; `Do` returns `*CMOpenConditionalOrderResponse`
+- `client.NewCMConditionalOrder()` — `POST /papi/v1/cm/conditional/order`. params: `Symbol`, `Side`, `PositionSide`, `StrategyType`, `TimeInForce`, `Quantity`, `Price`, `StopPrice`, `ActivationPrice`, `CallbackRate`, `WorkingType`, `PriceProtect`, `NewClientStrategyID`; `Do` returns `*CMConditionalOrder`
+- `client.NewCMConditionalOrdersService()` — `GET /papi/v1/cm/conditional/allOrders`. params: `Symbol`, `StrategyID`, `StartTime`, `EndTime`, `Limit`, `RecvWindow`; `Do` returns `[]*CMConditionalOrderResponse`
+- `client.NewCMConditionalOrderHistoryService()` — `GET /papi/v1/cm/conditional/orderHistory`. params: `Symbol`, `StrategyID`, `NewClientStrategyID`, `RecvWindow`; `Do` returns `*CMConditionalOrderHistoryResponse`
+- `client.NewUMForceOrdersService()` — `GET /papi/v1/um/forceOrders`. params: `Symbol`, `AutoCloseType`, `StartTime`, `EndTime`, `Limit`, `RecvWindow`; `Do` returns `[]*UMForceOrderResponse`
+- `client.NewCMForceOrdersService()` — `GET /papi/v1/cm/forceOrders`. params: `Symbol`, `AutoCloseType`, `StartTime`, `EndTime`, `Limit`, `RecvWindow`; `Do` returns `[]*CMForceOrderResponse`
+- `client.NewUMModifyOrderHistoryService()` — `GET /papi/v1/um/orderAmendment`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `StartTime`, `EndTime`, `Limit`, `RecvWindow`; `Do` returns `[]*UMModifyOrderHistoryResponse`
+- `client.NewCMModifyOrderHistoryService()` — `GET /papi/v1/cm/orderAmendment`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `StartTime`, `EndTime`, `Limit`, `RecvWindow`; `Do` returns `[]*CMModifyOrderHistoryResponse`
+- `client.NewMarginForceOrdersService()` — `GET /papi/v1/margin/forceOrders`. params: `StartTime`, `EndTime`, `Current`, `Size`, `RecvWindow`; `Do` returns `*MarginForceOrdersResponse`
+- `client.NewUMAccountTradeService()` — `GET /papi/v1/um/userTrades`. params: `Symbol`, `StartTime`, `EndTime`, `FromID`, `Limit`, `RecvWindow`; `Do` returns `[]*UMAccountTrade`
+- `client.NewCMAccountTradeService()` — `GET /papi/v1/cm/userTrades`. params: `Symbol`, `Pair`, `StartTime`, `EndTime`, `FromID`, `Limit`, `RecvWindow`; `Do` returns `[]*CMAccountTrade`
+- `client.NewUMADLQuantileService()` — `GET /papi/v1/um/adlQuantile`. params: `Symbol`, `RecvWindow`; `Do` returns `[]*UMADLQuantileResponse`
+- `client.NewCMADLQuantileService()` — `GET /papi/v1/cm/adlQuantile`. params: `Symbol`, `RecvWindow`; `Do` returns `[]*CMADLQuantileResponse`
+- `client.NewUMFeeBurnService()` — `POST /papi/v1/um/feeBurn`. params: `FeeBurn`, `RecvWindow`; `Do` returns `*UMFeeBurnResponse`
+- `client.NewGetMarginOrderService()` — `GET /papi/v1/margin/order`. params: `Symbol`, `OrderID`, `OrigClientOrderID`, `RecvWindow`; `Do` returns `*MarginOrder`
+- `client.NewGetMarginOpenOrdersService()` — `GET /papi/v1/margin/openOrders`. params: `Symbol`, `RecvWindow`; `Do` returns `[]*MarginOrder`
+- `client.NewGetMarginAllOrdersService()` — `GET /papi/v1/margin/allOrders`. params: `Symbol`, `OrderID`, `StartTime`, `EndTime`, `Limit`, `RecvWindow`; `Do` returns `[]*MarginOrder`
+- `client.NewUMFeeBurnStatusService()` — `GET /papi/v1/um/feeBurn`. params: `RecvWindow`; `Do` returns `*UMFeeBurnStatusResponse`
+- `client.NewGetMarginForceOrdersService()` — `GET /papi/v1/margin/forceOrders`. params: `StartTime`, `EndTime`, `Current`, `Size`, `RecvWindow`; `Do` returns `*MarginForceOrdersResponse`
+- `client.NewUMAccountTradesService()` — `GET /papi/v1/um/userTrades`. params: `Symbol`, `StartTime`, `EndTime`, `FromID`, `Limit`, `RecvWindow`; `Do` returns `[]*UMAccountTrade`
+- `client.NewCMAccountTradesService()` — `GET /papi/v1/cm/userTrades`. params: `Symbol`, `Pair`, `StartTime`, `EndTime`, `FromID`, `Limit`, `RecvWindow`; `Do` returns `[]*CMAccountTrade`
+- `client.NewUMGetADLQuantileService()` — `GET /papi/v1/um/adlQuantile`. params: `Symbol`, `RecvWindow`; `Do` returns `[]*UMADLQuantileResponse`
+- `client.NewMarginOCOQueryService()` — `GET /papi/v1/margin/orderList`. params: `OrderListID`, `OrigClientOrderID`; `Do` returns `*MarginOCOResponse`
+- `client.NewMarginOpenOCOService()` — `GET /papi/v1/margin/openOrderList`. params: `RecvWindow`; `Do` returns `[]*MarginOCOResponse`
+- `client.NewMarginAccountTradesService()` — `GET /papi/v1/margin/myTrades`. params: `Symbol`, `OrderID`, `StartTime`, `EndTime`, `FromID`, `Limit`, `RecvWindow`; `Do` returns `[]*MarginTrade`
+- `client.NewMarginRepayDebtService()` — `POST /papi/v1/margin/repay-debt`. params: `Asset`, `Amount`, `SpecifyRepayAssets`, `RecvWindow`; `Do` returns `*MarginRepayDebtResponse`
+- `client.NewMarginAllOCOService()` — `GET /papi/v1/margin/allOrderList`. params: `FromID`, `StartTime`, `EndTime`, `Limit`, `RecvWindow`; `Do` returns `[]*MarginOCOResponse`
+- `client.NewStartUserStreamService()` — `POST /papi/v1/listenKey`. `Do` returns `string`
+- `client.NewKeepaliveUserStreamService()` — `PUT /papi/v1/listenKey`. params: `ListenKey`
+- `client.NewCloseUserStreamService()` — `DELETE /papi/v1/listenKey`. params: `ListenKey`
+
+#### Websocket streams (1)
+
+All return `(doneC, stopC chan struct{}, err error)`.
+
+- `portfolio.WsUserDataServe(listenKey string, handler WsUserDataHandler, errHandler ErrHandler)` — enhanced with automatic listen key renewal
+
+### Portfolio Margin Pro: package `portfolio_pro`
+
+Import `github.com/adshao/go-binance/v2/portfolio_pro`. Create the client with `portfolio_pro.NewClient(apiKey, secretKey)`.
+
+
+#### REST services (2)
+
+- `client.NewMintBFUSDService()` — `POST /sapi/v1/portfolio/mint`. params: `FromAsset`, `Amount`, `TargetAsset`; `Do` returns `*MintBFUSDResponse`
+- `client.NewRedeemBFUSDService()` — `POST /sapi/v1/portfolio/redeem`. params: `Amount`, `FromAsset`, `TargetAsset`; `Do` returns `*RedeemBFUSDResponse`
