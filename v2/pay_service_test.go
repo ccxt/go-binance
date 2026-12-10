@@ -43,11 +43,14 @@ func (s *payServiceTestSuite) TestPayTradeHistory() {
 	defer s.assertDo()
 
 	s.assertReq(func(r *request) {
-		e := newSignedRequest().setParams(params{})
+		e := newSignedRequest().setParams(params{
+			"startTime": 1610000000000,
+			"endTime":   1610100000000,
+		})
 		s.assertRequestEqual(e, r)
 	})
 
-	res, err := s.client.NewPayTradeHistoryService().Do(newContext())
+	res, err := s.client.NewPayTradeHistoryService().StartTimestamp(1610000000000).EndTimestamp(1610100000000).Do(newContext())
 	s.r().NoError(err)
 	e := &PayTradeHistory{
 		Code:    "000000",

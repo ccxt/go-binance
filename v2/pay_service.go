@@ -8,21 +8,21 @@ import (
 
 // PayTradeHistoryService retrieves the pay transaction history
 type PayTradeHistoryService struct {
-	c              *Client
-	startTimestamp *int64
-	endTimestamp   *int64
-	limit          *int32
+	c         *Client
+	startTime *int64
+	endTime   *int64
+	limit     *int32
 }
 
-// StartTimestamp set startTimestamp
+// StartTimestamp set startTime
 func (s *PayTradeHistoryService) StartTimestamp(startTimestamp int64) *PayTradeHistoryService {
-	s.startTimestamp = &startTimestamp
+	s.startTime = &startTimestamp
 	return s
 }
 
-// EndTimestamp set endTimestamp
+// EndTimestamp set endTime
 func (s *PayTradeHistoryService) EndTimestamp(endTimestamp int64) *PayTradeHistoryService {
-	s.endTimestamp = &endTimestamp
+	s.endTime = &endTimestamp
 	return s
 }
 
@@ -39,11 +39,11 @@ func (s *PayTradeHistoryService) Do(ctx context.Context, opts ...RequestOption) 
 		endpoint: "/sapi/v1/pay/transactions",
 		secType:  secTypeSigned,
 	}
-	if s.startTimestamp != nil {
-		r.setParam("startTimestamp", *s.startTimestamp)
+	if s.startTime != nil {
+		r.setParam("startTime", *s.startTime)
 	}
-	if s.endTimestamp != nil {
-		r.setParam("endTimestamp", *s.endTimestamp)
+	if s.endTime != nil {
+		r.setParam("endTime", *s.endTime)
 	}
 	if s.limit != nil {
 		r.setParam("limit", *s.limit)
