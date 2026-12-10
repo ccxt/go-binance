@@ -1,6 +1,6 @@
 ### go-binance
 
-A Golang SDK for [binance](https://accounts.binance.com/register?ref=PGDFCE46) API.
+A Golang SDK for [binance](https://accounts.binance.com/register?ref=CCXTCOM) API.
 
 [![Telegram Chat](https://patrolavia.github.io/telegram-badge/chat.png)](https://t.me/gobinancegroup)
 [![Build Status](https://travis-ci.org/adshao/go-binance.svg?branch=master)](https://travis-ci.org/adshao/go-binance)
@@ -13,6 +13,9 @@ All the REST APIs listed in [binance API document](https://github.com/binance-ex
 For best compatibility, please use Go >= 1.8.
 
 Make sure you have read binance API document before continuing.
+
+Don't have a Binance account yet? Sign up with this referral
+[link](https://accounts.binance.com/register?ref=CCXTCOM) to support the library.
 
 
 ## Community
