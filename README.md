@@ -39,6 +39,30 @@ Name | Description | Status
 
 If you find an unimplemented interface, please submit an issue. It's great if you can open a PR to fix it.
 
+### Features
+
+- **Spot, Margin and Wallet**: market data, orders (including OCO, OTO, OTOCO and SOR), account, deposits and withdrawals, sub-accounts, Simple Earn, Dual Investment, Convert and other `/api` and `/sapi` endpoints
+- **USDⓈ-M Futures** (`futures` package): market data, orders, algo orders, positions, leverage and margin settings, income history and Convert
+- **COIN-M Futures** (`delivery` package): market data, orders, positions and account
+- **Options** (`options` package): market data, orders, positions and account
+- **Portfolio Margin** (`portfolio` and `portfolio_pro` packages): UM, CM and margin orders, balances, borrow and repay
+- **REST API**: more than 440 endpoints, each exposed as a chainable service with `context.Context` support
+- **Websocket streams**: depth, klines, trades, tickers, mark price and more, with combined streams for several symbols on one connection
+- **Websocket API**: place, cancel and query orders over a persistent connection (spot and futures), with sync and async calls and automatic reconnect
+- **User data streams**: signature subscription and Ed25519 session logon for spot, listen keys for futures, delivery, options and portfolio margin
+- **Authentication**: HMAC, RSA and Ed25519 API keys
+- **Proxy support**: for REST (`NewProxiedClient`) and websockets (`SetWsProxyUrl`)
+- **Testnet and demo trading**: switch with the `UseTestnet` and `UseDemo` flags
+- **Server time sync**: `NewSetServerTimeService` keeps request timestamps aligned with Binance
+- **Rate limit tracking**: used weight and order count from the response headers are available on the client
+- **Typed errors**: API errors are returned as `common.APIError` with the Binance code and message
+- **Request options**: per-request `recvWindow` and custom headers
+- **Customizable client**: bring your own `http.Client`, base URL, user agent and logger, with optional debug logging
+- **Precision-safe**: prices and quantities are strings, so no floating point rounding
+- **Websocket keepalive**: configurable ping/pong keepalive and timeouts
+
+See [Available methods](#available-methods) for the full list.
+
 ### Installation
 
 ```shell
