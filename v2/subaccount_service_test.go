@@ -1574,6 +1574,26 @@ func (s *subAccountTransferSubToMasterServiceTestSuite) TestSubAccountTransferSu
 	s.assertSubAccountTransferSubToMasterResponseEqual(e, res)
 }
 
+func (s *subAccountTransferSubToMasterServiceTestSuite) TestSubAccountTransferSubToMasterNumericTxnId() {
+	data := []byte(`{
+    "txnId":2966662589
+}`)
+	s.mockDo(data, nil)
+	defer s.assertDo()
+	var asset string = "USDT"
+	var amount string = "0.0125586"
+	s.assertReq(func(r *request) {
+		e := newSignedRequest().setFormParam("asset", asset).setFormParam("amount", amount)
+		s.assertRequestEqual(e, r)
+	})
+	res, err := s.client.NewSubAccountTransferSubToMasterService().Asset(asset).Amount(amount).Do(newContext())
+	s.r().NoError(err)
+
+	e := &SubAccountTransferSubToMasterResponse{
+		TxnId: "2966662589"}
+	s.assertSubAccountTransferSubToMasterResponseEqual(e, res)
+}
+
 func (s *subAccountTransferSubToMasterServiceTestSuite) assertSubAccountTransferSubToMasterResponseEqual(e, a *SubAccountTransferSubToMasterResponse) {
 	r := s.r()
 	r.Equal(e.TxnId, a.TxnId, "TxnId")
