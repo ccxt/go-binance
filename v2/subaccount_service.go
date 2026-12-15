@@ -1818,6 +1818,31 @@ type SubAccountTransferSubToMasterResponse struct {
 	TxnId string `json:"txnId"`
 }
 
+// UnmarshalJSON accepts both string and numeric txnId values from Binance API.
+func (r *SubAccountTransferSubToMasterResponse) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		TxnId json.RawMessage `json:"txnId"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if len(raw.TxnId) == 0 || string(raw.TxnId) == "null" {
+		r.TxnId = ""
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(raw.TxnId, &s); err == nil {
+		r.TxnId = s
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(raw.TxnId, &n); err != nil {
+		return err
+	}
+	r.TxnId = n.String()
+	return nil
+}
+
 func (s *SubAccountTransferSubToMasterService) Asset(asset string) *SubAccountTransferSubToMasterService {
 	s.asset = asset
 	return s
