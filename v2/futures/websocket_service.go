@@ -1497,7 +1497,9 @@ func WsUserDataServeMultiple(configs []WsPrivateStreamConfig, handler WsUserData
 	cfg := newWsConfig(endpoint)
 	wsHandler := func(message []byte) {
 		event := new(WsUserDataEvent)
-		err := json.Unmarshal(message, event)
+		err := json.Unmarshal(message, &struct {
+			Data *WsUserDataEvent `json:"data"`
+		}{event})
 		if err != nil {
 			errHandler(err)
 			return
