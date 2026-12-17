@@ -1942,6 +1942,24 @@ func (s *websocketServiceTestSuite) TestWsUserDataServeAccountConfigUpdate() {
 	s.testWsUserDataServe(data, expectedEvent)
 }
 
+func (s *websocketServiceTestSuite) TestWsUserDataServeMultiple() {
+	data := []byte(`{"stream":"fakeListenKey","data":{"e":"ACCOUNT_CONFIG_UPDATE","E":1611646737479,"T":1611646737476,"ac":{"s":"BTCUSDT","l":25}}}`)
+	s.mockWsServe(data, nil)
+	defer s.assertWsServe()
+
+	configs := []WsPrivateStreamConfig{{ListenKey: "fakeListenKey", Events: []string{"ACCOUNT_CONFIG_UPDATE"}}}
+	doneC, stopC, err := WsUserDataServeMultiple(configs, func(event *WsUserDataEvent) {
+		s.r().Equal(UserDataEventTypeAccountConfigUpdate, event.Event)
+		s.r().Equal(int64(25), event.AccountConfigUpdate.Leverage)
+	}, func(err error) {
+		s.r().FailNow(err.Error())
+	})
+
+	s.r().NoError(err)
+	stopC <- struct{}{}
+	<-doneC
+}
+
 func (s *websocketServiceTestSuite) TestWsUserDataServeTradeLite() {
 	data := []byte(`{
 		"e":"TRADE_LITE",
