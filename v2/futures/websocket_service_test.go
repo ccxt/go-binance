@@ -1948,7 +1948,9 @@ func (s *websocketServiceTestSuite) TestWsUserDataServeMultiple() {
 	defer s.assertWsServe()
 
 	configs := []WsPrivateStreamConfig{{ListenKey: "fakeListenKey", Events: []string{"ACCOUNT_CONFIG_UPDATE"}}}
+	var calls int
 	doneC, stopC, err := WsUserDataServeMultiple(configs, func(event *WsUserDataEvent) {
+		calls++
 		s.r().Equal(UserDataEventTypeAccountConfigUpdate, event.Event)
 		s.r().Equal(int64(25), event.AccountConfigUpdate.Leverage)
 	}, func(err error) {
@@ -1958,6 +1960,35 @@ func (s *websocketServiceTestSuite) TestWsUserDataServeMultiple() {
 	s.r().NoError(err)
 	stopC <- struct{}{}
 	<-doneC
+	s.r().Equal(1, calls)
+}
+
+func (s *websocketServiceTestSuite) TestWsUserDataServeMultipleMissingData() {
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{"missing", `{"stream":"fakeListenKey"}`},
+		{"null", `{"stream":"fakeListenKey","data":null}`},
+		{"raw", `{"e":"ACCOUNT_CONFIG_UPDATE","E":1611646737479}`},
+	} {
+		s.Run(tc.name, func() {
+			s.mockWsServe([]byte(tc.data), nil)
+			var calls, errors int
+			configs := []WsPrivateStreamConfig{{ListenKey: "fakeListenKey"}}
+			doneC, stopC, err := WsUserDataServeMultiple(configs, func(event *WsUserDataEvent) {
+				calls++
+			}, func(err error) {
+				errors++
+				s.r().Error(err)
+			})
+			s.r().NoError(err)
+			stopC <- struct{}{}
+			<-doneC
+			s.r().Zero(calls, "an invalid wrapper must not dispatch a user event")
+			s.r().Equal(1, errors)
+		})
+	}
 }
 
 func (s *websocketServiceTestSuite) TestWsUserDataServeTradeLite() {
