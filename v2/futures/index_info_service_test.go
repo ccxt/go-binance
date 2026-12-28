@@ -63,6 +63,28 @@ func (s *indexInfoServiceTestSuite) TestIndexInfo() {
 	s.assertIndexInfosEqual(e, res)
 }
 
+func (s *indexInfoServiceTestSuite) TestIndexInfoSingleObject() {
+	data := []byte(`{
+    "symbol": "BTCDOMUSDT",
+    "time": 1798416619000,
+    "component": "quoteAsset",
+    "baseAssetList": [{
+        "baseAsset": "BTC",
+        "quoteAsset": "ADA",
+        "weightInQuantity": "0.00016003",
+        "weightInPercentage": "0.01141400"
+    }]
+}`)
+	s.mockDo(data, nil)
+	defer s.assertDo()
+
+	res, err := s.client.NewIndexInfoService().Symbol("BTCDOMUSDT").Do(newContext())
+	s.r().NoError(err)
+	s.r().Len(res, 1)
+	s.r().Equal("BTCDOMUSDT", res[0].Symbol)
+	s.r().Len(res[0].BaseAssetList, 1)
+}
+
 func (s *indexInfoServiceTestSuite) TestIndexInfoEndpoint() {
 	s.mockDo([]byte(`[]`), nil)
 	defer s.assertDo()

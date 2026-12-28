@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+
+	"github.com/adshao/go-binance/v2/common"
 )
 
 type IndexInfoService struct {
@@ -43,6 +45,7 @@ func (s *IndexInfoService) Do(ctx context.Context, opts ...RequestOption) (res [
 	if err != nil {
 		return nil, err
 	}
+	data = common.ToJSONList(data)
 	res = make([]*IndexInfo, 0)
 	err = json.Unmarshal(data, &res)
 	if err != nil {
