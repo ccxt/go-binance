@@ -81,6 +81,30 @@ func (s *assetIndexServiceTestSuite) TestAssetIndex() {
 	s.assertAssetIndexesEqual(e, res)
 }
 
+func (s *assetIndexServiceTestSuite) TestAssetIndexSingleObject() {
+	data := []byte(`{
+  "symbol": "BTCUSD",
+  "time": 1798416589000,
+  "index": "49156.72968365",
+  "bidBuffer": "0.05000000",
+  "askBuffer": "0.05000000",
+  "bidRate": "46698.89319947",
+  "askRate": "51614.56616784",
+  "autoExchangeBidBuffer": "0.02500000",
+  "autoExchangeAskBuffer": "0.02500000",
+  "autoExchangeBidRate": "47927.81144156",
+  "autoExchangeAskRate": "50385.64792575"
+}`)
+	s.mockDo(data, nil)
+	defer s.assertDo()
+
+	res, err := s.client.NewAssetIndexService().Symbol("BTCUSD").Do(newContext())
+	s.r().NoError(err)
+	s.r().Len(res, 1)
+	s.r().Equal("BTCUSD", res[0].Symbol)
+	s.r().Equal("49156.72968365", res[0].Index)
+}
+
 func (s *assetIndexServiceTestSuite) assertAssetIndexEqual(e, a *AssetIndex) {
 	r := s.r()
 	r.Equal(e.Symbol, a.Symbol, "Symbol")
