@@ -68,7 +68,7 @@ func (s *exchangeInfoServiceTestSuite) TestExchangeInfo() {
 						"multiplierDecimal": "4"
 					}
 				],
-				"OrderType": [ 
+				"orderTypes": [ 
 					"LIMIT", 
 					"MARKET", 
 					"STOP",
