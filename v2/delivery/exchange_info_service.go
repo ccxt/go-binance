@@ -52,7 +52,7 @@ type RateLimit struct {
 
 // Symbol market symbol
 type Symbol struct {
-	OrderType             []OrderType       `json:"OrderType"`
+	OrderType             []OrderType       `json:"orderTypes"`
 	TimeInForce           []TimeInForceType `json:"timeInForce"`
 	Filters               []map[string]any  `json:"filters"`
 	Symbol                string            `json:"symbol"`

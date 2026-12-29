@@ -68,7 +68,7 @@ type Symbol struct {
 	UnderlyingSubType     []string          `json:"underlyingSubType"`
 	SettlePlan            int64             `json:"settlePlan"`
 	TriggerProtect        string            `json:"triggerProtect"`
-	OrderType             []OrderType       `json:"orderType"`
+	OrderType             []OrderType       `json:"orderTypes"`
 	TimeInForce           []TimeInForceType `json:"timeInForce"`
 	Filters               []map[string]any  `json:"filters"`
 	QuoteAsset            string            `json:"quoteAsset"`
