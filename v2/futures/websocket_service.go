@@ -1496,15 +1496,18 @@ func WsUserDataServeMultiple(configs []WsPrivateStreamConfig, handler WsUserData
 	endpoint += "?" + params
 	cfg := newWsConfig(endpoint)
 	wsHandler := func(message []byte) {
-		event := new(WsUserDataEvent)
-		err := json.Unmarshal(message, &struct {
+		var envelope struct {
 			Data *WsUserDataEvent `json:"data"`
-		}{event})
-		if err != nil {
+		}
+		if err := json.Unmarshal(message, &envelope); err != nil {
 			errHandler(err)
 			return
 		}
-		handler(event)
+		if envelope.Data == nil {
+			errHandler(fmt.Errorf("missing data in combined user data stream message"))
+			return
+		}
+		handler(envelope.Data)
 	}
 	return wsServe(cfg, wsHandler, errHandler)
 }
