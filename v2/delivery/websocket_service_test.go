@@ -238,6 +238,18 @@ func (s *websocketServiceTestSuite) TestPairMarkPriceServe() {
 	<-doneC
 }
 
+func (s *websocketServiceTestSuite) TestPairMarkPriceServeEndpoint() {
+	var endpoint string
+	wsServe = func(cfg *WsConfig, handler WsHandler, errHandler ErrHandler) (doneC, stopC chan struct{}, err error) {
+		endpoint = cfg.Endpoint
+		return nil, nil, nil
+	}
+
+	_, _, err := WsPairMarkPriceServe(func(event WsPairMarkPriceEvent) {}, func(err error) {})
+	s.r().NoError(err)
+	s.r().Equal(getWsEndpoint()+"/!markPrice@arr", endpoint)
+}
+
 func (s *websocketServiceTestSuite) assertWsMarkPriceEvent(e, a *WsMarkPriceEvent) {
 	r := s.r()
 	r.Equal(e.Event, a.Event, "Event")
