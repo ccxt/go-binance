@@ -112,10 +112,10 @@ func (s *websocketServiceTestSuite) assertWsAggTradeEvent(e, a *WsAggTradeEvent)
 // https://binance-docs.github.io/apidocs/delivery/en/#index-price-stream
 func (s *websocketServiceTestSuite) TestIndexPriceServe() {
 	data := []byte(`{
-		"e": "indexPriceUpdate",
-		"E": 1591261236000,
-		"i": "BTCUSD",
-		"p": "9636.57860000"
+		"E": 1798740821000,
+		"s": "BTCUSD",
+		"p": "49043.61434409",
+		"e": "IndexUpdate"
 	  }`)
 	fakeErrMsg := "fake error"
 	s.mockWsServe(data, errors.New(fakeErrMsg))
@@ -123,10 +123,10 @@ func (s *websocketServiceTestSuite) TestIndexPriceServe() {
 
 	doneC, stopC, err := WsIndexPriceServe("BTCUSD", func(event *WsIndexPriceEvent) {
 		e := &WsIndexPriceEvent{
-			Event:      "indexPriceUpdate",
-			Time:       1591261236000,
+			Event:      "IndexUpdate",
+			Time:       1798740821000,
 			Pair:       "BTCUSD",
-			IndexPrice: "9636.57860000",
+			IndexPrice: "49043.61434409",
 		}
 		s.assertWsIndexPriceEvent(e, event)
 	},
