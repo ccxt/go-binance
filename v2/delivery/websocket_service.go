@@ -89,7 +89,7 @@ func WsAggTradeServe(symbol string, handler WsAggTradeHandler, errHandler ErrHan
 type WsIndexPriceEvent struct {
 	Event      string `json:"e"`
 	Time       int64  `json:"E"`
-	Pair       string `json:"i"`
+	Pair       string `json:"s"`
 	IndexPrice string `json:"p"`
 }
 
