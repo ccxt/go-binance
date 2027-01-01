@@ -155,3 +155,60 @@ func TestKeepAliveClosesUnresponsiveConnection(t *testing.T) {
 
 	require.Eventually(t, func() bool { return c.GetReconnectCount() > 0 }, 5*time.Second, 5*time.Millisecond)
 }
+
+// Close must also stop a client that is still trying to reconnect.
+func TestCloseWhileReconnecting(t *testing.T) {
+	s := newEchoServer(t, &echoServer{})
+	conn, err := NewConnection(s.dial, false, 0)
+	require.NoError(t, err)
+	c, err := NewClient(conn)
+	require.NoError(t, err)
+	requireEcho(t, c, "before")
+
+	s.Server.Listener.Close()
+	conn.Close()
+	require.Eventually(t, func() bool { return c.GetReconnectCount() >= 2 }, 5*time.Second, 5*time.Millisecond)
+
+	c.Close()
+	time.Sleep(50 * time.Millisecond)
+	attempts := c.GetReconnectCount()
+	time.Sleep(time.Second)
+	require.Equal(t, attempts, c.GetReconnectCount())
+}
+
+// The read loop must keep serving the asynchronous API after errors nobody received.
+func TestReadChannelAfterReconnects(t *testing.T) {
+	s := newEchoServer(t, &echoServer{dropAfter: 20 * time.Millisecond, maxDrops: 3})
+	c := newTestClient(t, s, 0)
+	require.Eventually(t, func() bool { return s.connectionCount() == 4 }, 5*time.Second, 5*time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+
+	req := []byte(`{"id":"async"}`)
+	require.NoError(t, c.Write("async", req))
+	select {
+	case res := <-c.GetReadChannel():
+		require.Equal(t, req, res)
+	case <-time.After(2 * time.Second):
+		t.Fatal("no response was delivered")
+	}
+}
+
+func TestCloseFromSeveralGoroutines(t *testing.T) {
+	s := newEchoServer(t, &echoServer{})
+	c := newTestClient(t, s, 20*time.Millisecond)
+
+	done := make(chan struct{})
+	for i := 0; i < 10; i++ {
+		go func() {
+			c.Close()
+			done <- struct{}{}
+		}()
+	}
+	for i := 0; i < 10; i++ {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Close blocked")
+		}
+	}
+}
