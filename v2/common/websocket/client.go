@@ -32,6 +32,9 @@ var (
 	// ErrorWsIdAlreadySent defines that request with the same id was already sent
 	ErrorWsIdAlreadySent = errors.New("ws error: request with same id already sent")
 
+	// ErrorWsClientClosed defines that the client was closed by the user
+	ErrorWsClientClosed = errors.New("ws error: client is closed")
+
 	// KeepAlivePingDeadline defines deadline to send ping frame
 	KeepAlivePingDeadline = 10 * time.Second
 
@@ -56,6 +59,8 @@ type client struct {
 	readC                       chan []byte
 	readErrChan                 chan error
 	reconnectCount              int64
+	done                        chan struct{}
+	closeOnce                   sync.Once
 }
 
 func (c *client) debug(format string, v ...any) {
@@ -64,8 +69,41 @@ func (c *client) debug(format string, v ...any) {
 	}
 }
 
+// Close closes the connection and stops reconnecting. The client can't be used afterwards
 func (c *client) Close() error {
+	// signal first, because WriteSync holds the lock while it waits for a response
+	c.closeOnce.Do(func() { close(c.done) })
+
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
 	return c.conn.Close()
+}
+
+func (c *client) isClosed() bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// reportReadError keeps the latest error for the user without blocking the read loop.
+// While nobody receives errors, a blocked loop would neither read messages nor answer pings
+func (c *client) reportReadError(err error) {
+	c.discardReadError()
+	select {
+	case c.readErrChan <- err:
+	default:
+	}
+}
+
+// discardReadError drops an error that nobody has received yet
+func (c *client) discardReadError() {
+	select {
+	case <-c.readErrChan:
+	default:
+	}
 }
 
 // NewClient init client
@@ -79,6 +117,7 @@ func NewClient(conn Connection) (Client, error) {
 		requestsList:                NewRequestList(),
 		readErrChan:                 make(chan error, 1),
 		readC:                       make(chan []byte),
+		done:                        make(chan struct{}),
 	}
 
 	go client.handleReconnect()
@@ -102,6 +141,10 @@ func (c *client) Write(id string, data []byte) error {
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
 
+	if c.isClosed() {
+		return ErrorWsClientClosed
+	}
+
 	if c.requestsList.IsAlreadyInList(id) {
 		return ErrorWsIdAlreadySent
 	}
@@ -122,6 +165,13 @@ func (c *client) WriteSync(id string, data []byte, timeout time.Duration) ([]byt
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
 
+	if c.isClosed() {
+		return nil, ErrorWsClientClosed
+	}
+
+	// an error reported before this request belongs to an earlier connection or message
+	c.discardReadError()
+
 	if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
 		c.debug("write sync: unable to write message into websocket conn '%v'", err)
 		return nil, err
@@ -132,6 +182,8 @@ func (c *client) WriteSync(id string, data []byte, timeout time.Duration) ([]byt
 
 	for {
 		select {
+		case <-c.done:
+			return nil, ErrorWsClientClosed
 		case <-ctx.Done():
 			c.debug("write sync: timeout expired")
 			return nil, ErrorWsReadConnectionTimeout
@@ -149,6 +201,9 @@ func (c *client) WriteSync(id string, data []byte, timeout time.Duration) ([]byt
 
 			return rawData, nil
 		case err := <-c.readErrChan:
+			if c.isClosed() {
+				return nil, ErrorWsClientClosed
+			}
 			c.debug("write sync: error read '%v'", err)
 			return nil, err
 		}
@@ -181,11 +236,18 @@ func (c *client) read() {
 		_, message, err := c.conn.ReadMessage()
 		if err != nil {
 			c.debug("read: error reading message '%v'", err)
+			c.reportReadError(err)
+			if c.isClosed() {
+				return
+			}
 			c.reconnectSignal <- struct{}{}
-			c.readErrChan <- err
 
 			c.debug("read: wait to get connected")
-			<-c.connectionEstablishedSignal
+			select {
+			case <-c.connectionEstablishedSignal:
+			case <-c.done:
+				return
+			}
 
 			// refresh map after reconnect to avoid useless waiting after stop application
 			c.requestsList.RecreateList()
@@ -199,12 +261,16 @@ func (c *client) read() {
 		err = json.Unmarshal(message, &msg)
 		if err != nil {
 			c.debug("read: error unmarshalling message '%v'", err)
-			c.readErrChan <- err
+			c.reportReadError(err)
 			continue
 		}
 
 		c.debug("read: sending message into read channel '%v'", msg)
-		c.readC <- message
+		select {
+		case c.readC <- message:
+		case <-c.done:
+			return
+		}
 
 		c.debug("read: remove message from request list '%v'", msg)
 		c.requestsList.Remove(msg.Id)
@@ -234,7 +300,12 @@ func (c *client) wait(timeout time.Duration) {
 
 // handleReconnect waits for reconnect signal and starts reconnect
 func (c *client) handleReconnect() {
-	for _ = range c.reconnectSignal {
+	for {
+		select {
+		case <-c.reconnectSignal:
+		case <-c.done:
+			return
+		}
 		c.debug("reconnect: received signal")
 
 		b := &backoff.Backoff{
@@ -245,10 +316,18 @@ func (c *client) handleReconnect() {
 		}
 
 		conn := c.startReconnect(b)
+		if conn == nil {
+			return
+		}
 
 		b.Reset()
 
 		c.connMu.Lock()
+		if c.isClosed() {
+			c.connMu.Unlock()
+			conn.Close()
+			return
+		}
 		c.conn = conn
 		c.connMu.Unlock()
 
@@ -257,15 +336,22 @@ func (c *client) handleReconnect() {
 	}
 }
 
-// startReconnect starts reconnect loop with increasing delay
+// startReconnect starts reconnect loop with increasing delay.
+// It returns nil when the client is closed before a connection is made
 func (c *client) startReconnect(b *backoff.Backoff) Connection {
 	for {
+		if c.isClosed() {
+			return nil
+		}
 		atomic.AddInt64(&c.reconnectCount, 1)
 		conn, err := c.conn.RestoreConnection()
 		if err != nil {
 			delay := b.Duration()
 			c.debug("reconnect: error while reconnecting. try in %s", delay.Round(time.Millisecond))
-			time.Sleep(delay)
+			select {
+			case <-time.After(delay):
+			case <-c.done:
+			}
 			continue
 		}
 
@@ -352,7 +438,8 @@ func NewConnection(
 	}
 
 	if isKeepAliveNeeded {
-		go wsConn.keepAlive(keepaliveTimeout)
+		// must return before the first read, because it replaces the pong handler
+		wsConn.keepAlive(keepaliveTimeout)
 	}
 
 	return wsConn, nil
@@ -397,8 +484,6 @@ func (c *connection) RestoreConnection() (Connection, error) {
 func (c *connection) keepAlive(timeout time.Duration) {
 	ticker := time.NewTicker(timeout)
 
-	c.updateLastResponse()
-
 	c.conn.SetPongHandler(func(msg string) error {
 		c.updateLastResponse()
 		return nil
@@ -407,13 +492,14 @@ func (c *connection) keepAlive(timeout time.Duration) {
 	go func() {
 		defer ticker.Stop()
 		for {
+			pingTime := time.Now()
 			err := c.ping()
 			if err != nil {
 				return
 			}
 
 			<-ticker.C
-			if c.isLastResponseOutdated(timeout) {
+			if !c.hasRespondedSince(pingTime) {
 				c.Close()
 				return
 			}
@@ -428,11 +514,11 @@ func (c *connection) updateLastResponse() {
 	c.lastResponse = time.Now()
 }
 
-// isLastResponseOutdated checks that time since last pong message exceeded timeout
-func (c *connection) isLastResponseOutdated(timeout time.Duration) bool {
+// hasRespondedSince checks that a pong message has been received since the given time
+func (c *connection) hasRespondedSince(t time.Time) bool {
 	c.lastResponseMu.Lock()
 	defer c.lastResponseMu.Unlock()
-	return time.Since(c.lastResponse) > timeout
+	return !c.lastResponse.Before(t)
 }
 
 // close thread-safe method for closing connection
