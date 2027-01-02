@@ -133,6 +133,35 @@ func (s *futuresAlgoOrderTestSuite) TestCreateTwapOrder() {
 	s.assertCreateAlgoOrderResponseEqual(e, res)
 }
 
+func (s *futuresAlgoOrderTestSuite) TestCreateTwapOrderDecimalNotation() {
+	data := []byte(`{
+		"clientAlgoId": "12345678",
+		"success": true,
+		"code": 0,
+		"msg": "OK"
+	}`)
+	s.mockDo(data, nil)
+	defer s.assertDo()
+	symbol := "1000SHIBUSDT"
+	side := SideTypeBuy
+	quantity := 1000000.0
+	duration := int64(600)
+	limitPrice := 0.00001234
+	s.assertReq(func(r *request) {
+		e := newSignedRequest().setFormParams(params{
+			"symbol":     symbol,
+			"side":       string(side),
+			"quantity":   "1000000",
+			"duration":   duration,
+			"limitPrice": "0.00001234",
+		})
+		s.assertRequestEqual(e, r)
+	})
+	_, err := s.client.NewCreateFuturesAlgoTwapOrderService().Symbol(symbol).Side(side).Quantity(quantity).
+		Duration(duration).LimitPrice(limitPrice).Do(newContext())
+	s.r().NoError(err)
+}
+
 func (s *baseFuturesAlgoOrderTestSuite) assertCreateAlgoOrderResponseEqual(e, a *CreateFuturesAlgoOrderResponse) {
 	r := s.r()
 	r.Equal(e.ClientAlgoId, a.ClientAlgoId, "ClientAlgoId")

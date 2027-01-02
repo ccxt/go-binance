@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strconv"
 )
 
 type secType int
@@ -32,12 +33,26 @@ type request struct {
 	fullURL    string
 }
 
+// formatParam convert a param value to the string sent to the API.
+// Floats are written in plain decimal notation: the default %v formatting
+// switches to an exponent for large and small values (1e+06, 5e-05), which
+// the API does not accept for decimal parameters.
+func formatParam(value any) string {
+	switch v := value.(type) {
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case float32:
+		return strconv.FormatFloat(float64(v), 'f', -1, 32)
+	}
+	return fmt.Sprintf("%v", value)
+}
+
 // addParam add param with key/value to query string
 func (r *request) addParam(key string, value any) *request {
 	if r.query == nil {
 		r.query = url.Values{}
 	}
-	r.query.Add(key, fmt.Sprintf("%v", value))
+	r.query.Add(key, formatParam(value))
 	return r
 }
 
@@ -54,7 +69,7 @@ func (r *request) setParam(key string, value any) *request {
 		}
 	}
 
-	r.query.Set(key, fmt.Sprintf("%v", value))
+	r.query.Set(key, formatParam(value))
 	return r
 }
 
@@ -71,7 +86,7 @@ func (r *request) setFormParam(key string, value any) *request {
 	if r.form == nil {
 		r.form = url.Values{}
 	}
-	r.form.Set(key, fmt.Sprintf("%v", value))
+	r.form.Set(key, formatParam(value))
 	return r
 }
 
